@@ -41,13 +41,13 @@ MODEL_DIR = (
 )
 
 REPO = MODEL_DIR / "sam2_repo"
-CHECKPOINT = MODEL_DIR / "sam2.1_hiera_tiny.pt"
+CHECKPOINT = MODEL_DIR / "sam2.1_hiera_large.pt"
 
 REPO_URL = "https://github.com/facebookresearch/sam2.git"
 
 CHECKPOINT_URL = (
     "https://dl.fbaipublicfiles.com/segment_anything_2/"
-    "092824/sam2.1_hiera_tiny.pt"
+    "092824/sam2.1_hiera_large.pt"
 )
 
 
@@ -166,7 +166,7 @@ if (
         tmp.unlink()
 
     print(
-        f"Downloading SAM 2.1 Hiera Tiny checkpoint to:\n"
+        f"Downloading SAM 2.1 Hiera Large checkpoint to:\n"
         f"  {CHECKPOINT}"
     )
 

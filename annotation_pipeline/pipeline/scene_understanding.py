@@ -290,6 +290,20 @@ class SceneUnderstandingEngine:
 
         all_objects = []
 
+        # Looping or cut-off answers get one follow-up question each. Ask
+        # them for the whole batch in one call: a served VLM (vLLM)
+        # answers them side by side instead of one after another, which
+        # took longer than the batch's first answers (2026-11-29 run).
+        looping: dict[Path, list[dict[str, Any]]] = {}
+        for image_path, raw_response in zip(image_paths, responses):
+            try:
+                first, repeats = drop_repeated_entries(self._parse_json_response(raw_response))
+            except ValueError:
+                continue
+            if repeats >= LOOP_REPEATS or looks_cut_off(raw_response):
+                looping[image_path] = first
+        follow_ups = self._ask_for_missing_objects_batch(looping, raw_dir) if looping else {}
+
         for image_path, raw_response in zip(image_paths, responses):
 
             image_name = image_path.name
@@ -350,11 +364,7 @@ class SceneUnderstandingEngine:
                     cut_off,
                 )
 
-                objects = objects + self._ask_for_missing_objects(
-                    image_path,
-                    objects,
-                    raw_dir,
-                )
+                objects = objects + follow_ups.get(image_path, [])
 
             # ----------------------------------------------------------
             # Limit object count (before saving, so the parsed file
@@ -443,6 +453,50 @@ class SceneUnderstandingEngine:
     # Follow-up for looping answers
     # -------------------------------------------------------------------------
 
+    def _ask_for_missing_objects_batch(
+        self,
+        looping: dict[Path, list[dict[str, Any]]],
+        raw_dir: Path,
+    ) -> dict[Path, list[dict[str, Any]]]:
+        """Ask the follow-up question for every looping frame in one call.
+
+        Returns the new entries per frame (see _missing_from_answer). A
+        failed call leaves every first answer as it is.
+        """
+
+        paths = list(looping)
+        prompt = FOLLOW_UP_PROMPT.format(max_objects=FOLLOW_UP_MAX_OBJECTS)
+        try:
+            result = self.model.infer(image_paths=paths, prompt=prompt)
+        except Exception as exc:  # the first answers still stand
+            logger.error("Follow-up questions failed for {} frame(s): {}", len(paths), exc)
+            return {}
+        self.last_generation_time += result["generation_time"]
+        self.last_generated_tokens += result["generated_tokens"]
+        return {
+            path: self._missing_from_answer(path, looping[path], response, raw_dir)
+            for path, response in zip(paths, result["responses"])
+        }
+
+    def _missing_from_answer(
+        self,
+        image_path: Path,
+        objects: list[dict[str, Any]],
+        response: str,
+        raw_dir: Path,
+    ) -> list[dict[str, Any]]:
+        """New entries of one follow-up answer, numbered after the existing ones."""
+
+        names = sorted({_entry_key(obj)[0] for obj in objects if _entry_key(obj)[0]})
+        try:
+            if self.config.pipeline.save_raw_outputs:
+                (raw_dir / f"{image_path.stem}_follow_up.txt").write_text(response, encoding="utf-8")
+            extra = self._parse_json_response(response)
+        except Exception as exc:  # the first answer still stands
+            logger.error("Follow-up question failed for '{}': {}", image_path.name, exc)
+            return []
+        return self._merge_missing(image_path, objects, names, extra)
+
     def _ask_for_missing_objects(
         self,
         image_path: Path,
@@ -484,6 +538,17 @@ class SceneUnderstandingEngine:
                 exc,
             )
             return []
+
+        return self._merge_missing(image_path, objects, names, extra)
+
+    def _merge_missing(
+        self,
+        image_path: Path,
+        objects: list[dict[str, Any]],
+        names: list[str],
+        extra: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Keep follow-up entries that are new and number them after ``objects``."""
 
         known = {_entry_key(obj) for obj in objects}
         extra, _ = drop_repeated_entries(
@@ -587,6 +652,23 @@ class SceneUnderstandingEngine:
     # -------------------------------------------------------------------------
     # JSON Parsing
     # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _recover_object_lines(response: str) -> list[dict[str, Any]]:
+        """Parse each line that holds one whole JSON object; skip the rest."""
+
+        objects = []
+        for line in response.splitlines():
+            line = line.strip().rstrip(",")
+            if not (line.startswith("{") and line.endswith("}")):
+                continue
+            try:
+                value = json.loads(re.sub(r",\s*([\]}])", r"\1", line))
+            except json.JSONDecodeError:
+                continue
+            if isinstance(value, dict):
+                objects.append(value)
+        return objects
 
     @staticmethod
     def _recover_truncated_array(
@@ -732,6 +814,12 @@ class SceneUnderstandingEngine:
             # (e.g. when it starts repeating objects). Keep every
             # complete object before the cut instead of dropping all.
             objects = self._recover_truncated_array(response)
+
+            # With one object per line (the compact prompt), a broken
+            # object in the middle costs only its own line.
+            by_line = self._recover_object_lines(response)
+            if len(by_line) > len(objects or []):
+                objects = by_line
 
             if not objects:
 

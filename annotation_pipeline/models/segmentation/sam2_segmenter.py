@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 
 """
-Final SAM 2.1 Hiera Tiny segmentation stage.
+Final SAM 2.1 segmentation stage (Hiera Large by default).
 
 This module:
 - bootstraps the official Meta SAM 2 repository under
   annotation_pipeline/models/segmentation/sam2_repo;
 - uses the project's .venv through uv;
 - supports both Windows and Linux project virtual environments;
-- automatically downloads sam2.1_hiera_tiny.pt when missing;
+- automatically downloads the checkpoint named by ``sam2_model_id``
+  (``sam2.1_hiera_large`` by default) when missing;
 - uses the final annotation bbox as an authoritative SAM box prompt;
 - writes one binary mask per successful detection and a combined visualization;
 - fails loudly when the pipeline gives SAM no detections, instead of silently
@@ -40,19 +41,41 @@ logger = CustomLogger(__name__)
 
 SAM2_REPO_URL = "https://github.com/facebookresearch/sam2.git"
 
-# Current SAM 2.1 Hiera Tiny checkpoint.
-SAM2_CHECKPOINT_URL = (
-    "https://dl.fbaipublicfiles.com/segment_anything_2/"
-    "092824/sam2.1_hiera_tiny.pt"
+SAM2_CHECKPOINT_BASE_URL = (
+    "https://dl.fbaipublicfiles.com/segment_anything_2/092824/"
 )
+
+DEFAULT_SAM2_MODEL_ID = "sam2.1_hiera_large"
+
+# sam2_model_id -> (display name, official Hydra config in the SAM 2 repo).
+# The checkpoint file is "<sam2_model_id>.pt".
+SAM2_MODELS = {
+    "sam2.1_hiera_tiny": (
+        "SAM 2.1 Hiera Tiny",
+        "configs/sam2.1/sam2.1_hiera_t.yaml",
+    ),
+    "sam2.1_hiera_small": (
+        "SAM 2.1 Hiera Small",
+        "configs/sam2.1/sam2.1_hiera_s.yaml",
+    ),
+    "sam2.1_hiera_base_plus": (
+        "SAM 2.1 Hiera Base+",
+        "configs/sam2.1/sam2.1_hiera_b+.yaml",
+    ),
+    "sam2.1_hiera_large": (
+        "SAM 2.1 Hiera Large",
+        "configs/sam2.1/sam2.1_hiera_l.yaml",
+    ),
+}
 
 
 class SAM2SegmentationEngine:
-    """Run SAM 2.1 Hiera Tiny with final pipeline bboxes as box prompts."""
+    """Run SAM 2.1 with final pipeline bboxes as box prompts."""
 
     def __init__(
         self,
         output_dir: Path,
+        model_id: str = DEFAULT_SAM2_MODEL_ID,
         checkpoint: str | Path | None = None,
         model_config: str | Path | None = None,
         device: str | None = None,
@@ -82,6 +105,16 @@ class SAM2SegmentationEngine:
 
         self.sam2_repo = self.model_dir / "sam2_repo"
 
+        if model_id not in SAM2_MODELS:
+            raise ValueError(
+                f"Unknown sam2_model_id {model_id!r}; "
+                f"expected one of {sorted(SAM2_MODELS)}."
+            )
+
+        self.model_id = model_id
+        self.model_name, default_config = SAM2_MODELS[model_id]
+        self.checkpoint_url = SAM2_CHECKPOINT_BASE_URL + f"{model_id}.pt"
+
         self.model_dir.mkdir(
             parents=True,
             exist_ok=True,
@@ -99,7 +132,7 @@ class SAM2SegmentationEngine:
         self.checkpoint = Path(
             checkpoint
             or env_checkpoint
-            or self.model_dir / "sam2.1_hiera_tiny.pt"
+            or self.model_dir / f"{model_id}.pt"
         ).expanduser()
 
         # ------------------------------------------------------------------
@@ -116,7 +149,7 @@ class SAM2SegmentationEngine:
         self.config_name = (
             model_config
             or env_config
-            or "configs/sam2.1/sam2.1_hiera_t.yaml"
+            or default_config
         )
 
         self.config_name = str(self.config_name)
@@ -378,7 +411,7 @@ class SAM2SegmentationEngine:
 
     def _download_checkpoint(self) -> None:
         """
-        Download the SAM 2.1 Hiera Tiny checkpoint if it is missing.
+        Download the SAM 2.1 checkpoint if it is missing.
         """
 
         if (
@@ -401,12 +434,13 @@ class SAM2SegmentationEngine:
         )
 
         logger.info(
-            "Downloading SAM 2.1 Hiera Tiny checkpoint to {}",
+            "Downloading {} checkpoint to {}",
+            self.model_name,
             self.checkpoint,
         )
 
         request = Request(
-            SAM2_CHECKPOINT_URL,
+            self.checkpoint_url,
             headers={
                 "User-Agent": "TraffCOCO-SAM2-bootstrap/1.0",
             },
@@ -477,25 +511,20 @@ class SAM2SegmentationEngine:
             )
 
         logger.info(
-            "SAM 2.1 Hiera Tiny checkpoint downloaded successfully."
+            "{} checkpoint downloaded successfully.",
+            self.model_name,
         )
 
     def _ensure_config(self) -> None:
         """
-        Verify that the official SAM 2.1 Tiny config exists.
+        Verify that the official SAM 2.1 config exists.
         """
 
-        config_path = (
-            self.sam2_repo
-            / "sam2"
-            / "configs"
-            / "sam2.1"
-            / "sam2.1_hiera_t.yaml"
-        )
+        config_path = self.sam2_repo / "sam2" / self.config_name
 
         if not config_path.exists():
             raise FileNotFoundError(
-                "Official SAM 2.1 Hiera Tiny config was not "
+                f"Official {self.model_name} config was not "
                 f"found at {config_path}. "
                 "The cloned SAM 2 repository appears incomplete."
             )
@@ -506,7 +535,7 @@ class SAM2SegmentationEngine:
 
     def load(self) -> None:
         """
-        Load SAM 2.1 Hiera Tiny.
+        Load the SAM 2.1 model.
         """
 
         if self.predictor is not None:
@@ -523,8 +552,9 @@ class SAM2SegmentationEngine:
         )
 
         logger.info(
-            "Loading SAM 2.1 Hiera Tiny: "
+            "Loading {}: "
             "checkpoint='{}', config='{}', device='{}'",
+            self.model_name,
             self.checkpoint,
             self.config_name,
             self.device,
@@ -541,7 +571,8 @@ class SAM2SegmentationEngine:
         )
 
         logger.info(
-            "SAM 2.1 Hiera Tiny loaded successfully."
+            "{} loaded successfully.",
+            self.model_name,
         )
 
     def unload(self) -> None:
@@ -1017,6 +1048,7 @@ class SAM2SegmentationEngine:
                 masks.append(None)
 
         overlay_path = self.output_dir / f"{image_path.stem}_segmented.png"
+        overlay_path.parent.mkdir(parents=True, exist_ok=True)
         with Image.open(image_path) as image:
             rendered = self._render_overlay(
                 image=image.convert("RGB"),
@@ -1404,7 +1436,7 @@ class SAM2SegmentationEngine:
                 "height": height,
             },
             "segmentation_model": {
-                "name": "SAM 2.1 Hiera Tiny",
+                "name": self.model_name,
                 "checkpoint": str(
                     self.checkpoint
                 ),

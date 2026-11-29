@@ -28,6 +28,7 @@ from annotation_pipeline.models.vlm.gemma import GemmaVL
 from annotation_pipeline.models.vlm.gemma4 import Gemma4VL
 from annotation_pipeline.models.vlm.qwen import QwenVL
 from annotation_pipeline.models.vlm.smolvlm import SmolVLM
+from annotation_pipeline.models.vlm.vllm_client import VllmVL
 
 logger = CustomLogger(__name__)
 
@@ -37,6 +38,8 @@ _SUPPORTED_MODELS = {
     "gemma4": Gemma4VL,
     "qwen": QwenVL,
     "smolvlm": SmolVLM,
+    # Qwen served by a running vLLM server (models.vllm_url).
+    "vllm": VllmVL,
 }
 
 
@@ -77,7 +80,7 @@ def create_scene_model(config: PipelineConfig):
     elif backend == "gemma4":
         model_id = config.models.gemma4_model_id
 
-    elif backend == "qwen":
+    elif backend in ("qwen", "vllm"):
         model_id = config.models.qwen_model_id
 
     elif backend == "smolvlm":
@@ -97,5 +100,9 @@ def create_scene_model(config: PipelineConfig):
         )
 
     model_cls = _SUPPORTED_MODELS[backend]
+
+    if backend == "vllm":
+        url = getattr(config.models, "vllm_url", None) or "http://127.0.0.1:8011/v1"
+        return model_cls(model_id, url=url)
 
     return model_cls(model_id)

@@ -53,7 +53,7 @@ from __future__ import annotations
 import os
 
 from custom_logger import CustomLogger
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -188,6 +188,14 @@ class ModelsConfig:
     # in models/detection/detector_proposals.py.
     detector_proposals: Any = None
 
+    # Scene VLM served by vLLM (scene_understanding_backend "vllm"):
+    # scene_understanding.vllm_url.
+    vllm_url: str = "http://127.0.0.1:8011/v1"
+
+    # Signal-head classifier checkpoint (signal_type.checkpoint); empty
+    # means annotation_pipeline/models/signal_type/signal_type.pt.
+    signal_type_checkpoint: str = ""
+
 # ============================================================================
 # Logging
 # ============================================================================
@@ -288,6 +296,7 @@ class PipelineParams:
     run_surface_segmentation: bool = False
     run_conflict_check: bool = True
     run_detector_proposals: bool = False
+    run_signal_type: bool = True
 
 # ============================================================================
 # Pipeline Configuration
@@ -489,6 +498,22 @@ def load_config(
     )
     paths = _resolve_paths(root)
 
+    # Optional ontology file for the ontology search (a file name in
+    # annotation_pipeline/models/ontology, e.g. traffic_ontology_v3.json).
+    # Its FAISS index is cached under the file's own name, so switching
+    # files never loads an index built from another ontology.
+    ontology_file = raw.get("ontology_reasoning", {}).get("ontology_file")
+    if ontology_file:
+        chosen = paths.ontology / ontology_file
+        if not chosen.is_file():
+            raise FileNotFoundError(f"ontology_reasoning.ontology_file not found: {chosen}")
+        paths = replace(
+            paths,
+            ontology_file=chosen,
+            ontology_index=paths.ontology / f"{chosen.stem}.index",
+            ontology_metadata=paths.ontology / f"{chosen.stem}.pkl",
+        )
+
     logger.info(
     "Initializing model configuration."
 )
@@ -539,6 +564,8 @@ def load_config(
             raw.get("surface_segmentation", {}).get("marking_classes", [])
         ),
         detector_proposals=dict(raw.get("detector_proposals", {})),
+        vllm_url=raw["scene_understanding"].get("vllm_url", "http://127.0.0.1:8011/v1"),
+        signal_type_checkpoint=raw.get("signal_type", {}).get("checkpoint", ""),
     )
 
     # ----------------------------------------------------------------------
@@ -579,6 +606,7 @@ def load_config(
 
         run_surface_segmentation=raw.get("run_surface_segmentation", False),
         run_conflict_check=raw.get("run_conflict_check", True),
+        run_signal_type=raw.get("run_signal_type", True),
         run_detector_proposals=bool(
             raw.get("detector_proposals", {}).get("enabled", False)
         ),

@@ -38,7 +38,7 @@ MODEL_DIR = (
 )
 
 REPO = MODEL_DIR / "sam2_repo"
-CHECKPOINT = MODEL_DIR / "sam2.1_hiera_tiny.pt"
+CHECKPOINT = MODEL_DIR / "sam2.1_hiera_large.pt"
 
 
 # ----------------------------------------------------------------------

@@ -1173,6 +1173,15 @@ RIDER_FOR_VEHICLE = {
     "bicycle": "cyclist",
 }
 RIDER_OVERLAP = 0.4
+# A "pedestrian" box on a two-wheeler is its rider. On 1,540 Mapillary
+# Vistas validation images (2026-11-28) about 200 riders were boxed as
+# pedestrians; this rule (at least 15% of the person box over the
+# vehicle, at least 30% of the vehicle under the person, and the vehicle's
+# top below the upper third of the person) caught 61 of the 160 that had
+# a matching Vistas box and wrongly flagged 12 of 2,359 pedestrians. The
+# missed riders mostly have no vehicle box.
+PEDESTRIAN_ON_VEHICLE = 0.15
+VEHICLE_UNDER_PEDESTRIAN = 0.3
 
 
 def align_rider_labels(
@@ -1183,8 +1192,10 @@ def align_rider_labels(
 
     A rider box matches a vehicle box when their overlap is at least
     ``RIDER_OVERLAP`` of the smaller box and the vehicle's centre is lower
-    than the rider's. With several matches the largest overlap wins.
-    Changes detections in place and returns the number relabelled.
+    than the rider's. A pedestrian box becomes a rider under the stricter
+    ``PEDESTRIAN_ON_VEHICLE`` test above. With several matches the largest
+    overlap wins. Changes detections in place and returns the number
+    relabelled.
     """
 
     changed = 0
@@ -1194,10 +1205,11 @@ def align_rider_labels(
         boxes = [_box(d) for d in detections]
 
         for i, detection in enumerate(detections):
-            if labels[i] not in {"cyclist", "motorcyclist"} or boxes[i] is None:
+            if labels[i] not in {"cyclist", "motorcyclist", "pedestrian"} or boxes[i] is None:
                 continue
             rider = boxes[i]
             best, best_overlap = None, 0.0
+            walker = labels[i] == "pedestrian"
 
             for j, vehicle in enumerate(boxes):
                 if labels[j] not in RIDER_FOR_VEHICLE or vehicle is None:
@@ -1211,6 +1223,17 @@ def align_rider_labels(
                     (vehicle[2] - vehicle[0]) * (vehicle[3] - vehicle[1]),
                 )
                 overlap = width * height / smaller
+                if walker:
+                    person_area = (rider[2] - rider[0]) * (rider[3] - rider[1])
+                    vehicle_area = (vehicle[2] - vehicle[0]) * (vehicle[3] - vehicle[1])
+                    on = (
+                        width * height >= PEDESTRIAN_ON_VEHICLE * person_area
+                        and width * height >= VEHICLE_UNDER_PEDESTRIAN * vehicle_area
+                        and vehicle[1] > rider[1] + 0.3 * (rider[3] - rider[1])
+                    )
+                    if on and overlap > best_overlap:
+                        best, best_overlap = j, overlap
+                    continue
                 below = (vehicle[1] + vehicle[3]) > (rider[1] + rider[3])
                 if overlap >= RIDER_OVERLAP and below and overlap > best_overlap:
                     best, best_overlap = j, overlap
