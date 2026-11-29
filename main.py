@@ -110,6 +110,9 @@ from annotation_pipeline.models.detection.detector_proposals import (
     proposal_output_dir,
 )
 from annotation_pipeline.pipeline.detector_fusion import fuse_proposals
+from annotation_pipeline.models.ontology.ontology_v3 import load_ontology_v3
+from annotation_pipeline.pipeline.frame_location import FrameLocations
+from annotation_pipeline.pipeline.signal_type import assign_signal_types
 from annotation_pipeline.models.segmentation.surface_segmenter import (
     SurfaceSegmenter,
     export_surface_coco,
@@ -3829,6 +3832,20 @@ def _run_conflict_check_safely(config, image_paths, detections_by_image) -> None
     if getattr(config.pipeline, "run_conflict_check", True):
         _conflict_check(config, image_paths, detections_by_image, entries)
 
+    # Who each signal head is for (vehicles, pedestrians, cyclists): the
+    # signal-head classifier, since the VLM cannot tell at this size.
+    if getattr(config.pipeline, "run_signal_type", True):
+        try:
+            counts = assign_signal_types(
+                image_paths,
+                detections_by_image,
+                class_ids={entry["class_name"]: entry.get("class_id") for entry in entries},
+                checkpoint=getattr(config.models, "signal_type_checkpoint", None) or None,
+            )
+            logger.info("Signal type: {}", counts)
+        except Exception as exc:
+            logger.error("Signal type check failed, signal heads left unchanged: {}", exc)
+
     # A rider's class follows the (checked) vehicle they ride.
     align_rider_labels(
         detections_by_image,
@@ -5616,6 +5633,7 @@ def main() -> None:
                     config.paths.outputs
                     / "segmentation"
                 ),
+                model_id=config.models.sam2_model_id,
             )
 
             # SAM 2 must consume the TRUE final detection set.
@@ -6236,6 +6254,17 @@ def main() -> None:
             )
         ]
 
+        # Where each CROWD frame was filmed (city, country, day/night), from
+        # mapping.csv; frames from other datasets get none.
+        frame_locations = None
+        mapping_path = Path(getattr(getattr(config, "sampler", None), "mapping", "") or "mapping.csv")
+        if not mapping_path.is_absolute() and not mapping_path.exists():
+            mapping_path = Path(__file__).resolve().parent / mapping_path
+        try:
+            frame_locations = FrameLocations(mapping_path)
+        except Exception as exc:
+            logger.warning("No frame locations ({}): {}", mapping_path, exc)
+
         # --------------------------------------------------------------
         # Create dataset records
         # --------------------------------------------------------------
@@ -6302,6 +6331,9 @@ def main() -> None:
                 "width": int(image_width),
                 "height": int(image_height),
             }
+            location = frame_locations.lookup(dataset_file_name) if frame_locations else None
+            if location:
+                image_record["location"] = location
 
             coco_images_by_split[split].append(image_record)
 
@@ -6500,6 +6532,32 @@ def main() -> None:
 
         coco_path = coco_annotations_dir / "instances_final.json"
         _write_coco(coco_path)
+
+        # The same boxes in the v3 box classes (fixed category ids; the fine
+        # class is kept as attributes.fine_type; ground areas and line
+        # markings are left to the surface masks).
+        try:
+            ontology_v3 = load_ontology_v3()
+            for v3_name in [*(f"instances_{s}" for s in split_names), "instances_final"]:
+                source = coco_annotations_dir / f"{v3_name}.json"
+                converted, v3_stats = ontology_v3.convert_coco(
+                    json.loads(source.read_text(encoding="utf-8"))
+                )
+                (coco_annotations_dir / f"{v3_name}_v3.json").write_text(
+                    json.dumps(converted, indent=2, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+            logger.info(
+                "v3 box-class export: {} of {} boxes in {} classes "
+                "(surface-only dropped {}, unknown names dropped {}).",
+                v3_stats["boxes_out"],
+                v3_stats["boxes_in"],
+                len(converted["categories"]),
+                sum(v3_stats["surface_dropped"].values()),
+                v3_stats["unknown_dropped"] or 0,
+            )
+        except Exception as exc:
+            logger.warning("v3 box-class export failed: {}", exc)
 
         # Per-image COCO JSON, retaining the requested individual bbox
         # coordinate files while pointing at the same final annotation data.

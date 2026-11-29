@@ -204,7 +204,9 @@ def deduplicate_detections(
                 and detections[m].get("object_id") is not None
                 and detections[m].get("object_id") != winner.get("object_id")
             }
-            | set(winner.get("merged_object_ids") or [])
+            | set(winner.get("merged_object_ids") or []),
+            # Scene objects have int ids, detector proposals "det_..." strings.
+            key=str,
         )
         if merged_ids:
             winner["merged_object_ids"] = merged_ids
