@@ -59,11 +59,11 @@ python evaluation/score_sweep.py gt.json ours.json --min-side 24 --frames evalua
 ```
 
 Older exports are brought up to the current post-verification steps (signal type, lamp state,
-rider rule, occupant check) without running the pipeline again:
+two-wheeler type, rider rule, occupant check) without running the pipeline again:
 
 ```bash
 python tools/apply_post_steps.py --instances RUN/.../instances_final.json --images RUN/random_frames \
-    --light-state --occupants http://127.0.0.1:8011/v1 --out post.json
+    --light-state --two-wheeler --occupants http://127.0.0.1:8011/v1 --out post.json
 ```
 
 `--occupants` needs a served scene VLM (vLLM); leave it out to skip that step. The high-precision

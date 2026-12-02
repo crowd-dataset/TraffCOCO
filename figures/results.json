@@ -1076,7 +1076,7 @@
   }
  },
  "fine_labels": {
-  "_about": "Share of matched boxes whose fine class or state is right. 'before' = scene VLM only; 'after' = with the specialist classifier (signal type, lamp state) or the rider rule and occupant check (person type). Sign kind has no specialist.",
+  "_about": "Share of matched boxes whose fine class or state is right. 'before' = scene VLM only; 'after' = with the specialist classifier (signal type, lamp state, two-wheeler type) or the rider rule and occupant check (person type). Sign kind has no specialist.",
   "rows": {
    "Signal type: vehicle / pedestrian / bicycle (Vistas, 2,696)": [
     81.5,
@@ -1093,6 +1093,10 @@
    "Sign kind: direction / parking / temporary / other (Vistas, 1,751)": [
     90.3,
     90.3
+   ],
+   "Vehicle type: car / motorcycle / scooter / auto-rickshaw / truck / bus (FGVD, 804)": [
+    81.7,
+    92.0
    ]
   }
  },
@@ -1146,29 +1150,36 @@
   }
  },
  "fgvd_type": {
+  "_about": "FGVD test, 804 found vehicles: [found, right % VLM only, right % with the two-wheeler classifier]",
   "rows": {
    "car": [
     248,
+    99.6,
     99.6
    ],
    "motorcycle": [
     187,
-    95.7
+    95.7,
+    93.0
    ],
    "scooter": [
     178,
-    31.5
+    31.5,
+    80.9
    ],
    "auto-rickshaw": [
     118,
+    93.2,
     93.2
    ],
    "truck": [
     38,
+    94.7,
     94.7
    ],
    "bus": [
     29,
+    100.0,
     100.0
    ]
   }

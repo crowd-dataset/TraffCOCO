@@ -9,7 +9,9 @@ up to date without running the pipeline again.
       --images run/random_frames --out instances_final_post.json
 
 With ``--light-state [CHECKPOINT]`` the lit lamp of upright vehicle lights
-is also read by the lamp-state classifier (pipeline/light_state.py).
+is also read by the lamp-state classifier (pipeline/light_state.py), and with
+``--two-wheeler [CHECKPOINT]`` motorcycles are told from scooters
+(pipeline/two_wheeler.py).
 
 With ``--occupants URL`` (a served scene VLM, e.g. http://127.0.0.1:8011/v1)
 pedestrian boxes inside a vehicle box are also asked whether they are
@@ -38,6 +40,7 @@ sys.path.insert(0, str(ROOT))
 from annotation_pipeline.pipeline.conflict_check import align_rider_labels  # noqa: E402
 from annotation_pipeline.pipeline.light_state import assign_light_states  # noqa: E402
 from annotation_pipeline.pipeline.signal_type import assign_signal_types  # noqa: E402
+from annotation_pipeline.pipeline.two_wheeler import assign_two_wheeler_types  # noqa: E402
 
 
 def main() -> None:
@@ -48,6 +51,8 @@ def main() -> None:
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--light-state", nargs="?", const="default", metavar="CHECKPOINT",
                         help="also read the lit lamp of upright vehicle lights (pipeline/light_state.py)")
+    parser.add_argument("--two-wheeler", nargs="?", const="default", metavar="CHECKPOINT",
+                        help="also tell motorcycles from scooters (pipeline/two_wheeler.py)")
     parser.add_argument("--occupants", metavar="URL", help="served VLM for the occupant question")
     parser.add_argument("--vlm", default="Qwen/Qwen3-VL-8B-Instruct", help="model name on that server")
     parser.add_argument("--out", required=True, type=Path)
@@ -84,6 +89,10 @@ def main() -> None:
         if args.light_state:
             lamps = assign_light_states(paths, dets, class_ids,
                                         checkpoint=None if args.light_state == "default" else args.light_state)
+        wheels = None
+        if args.two_wheeler:
+            wheels = assign_two_wheeler_types(paths, dets, class_ids,
+                                              checkpoint=None if args.two_wheeler == "default" else args.two_wheeler)
         riders = align_rider_labels(dets, class_ids)
         occupants = None
         if args.occupants:
@@ -106,11 +115,12 @@ def main() -> None:
                 out["categories"].append({"id": next_id, "name": label.replace("_", " "), "supercategory": ""})
                 next_id += 1
             a["category_id"] = by_name[label]
-            for key in ("signal_type", "light_state", "alternative_labels", "rider_of"):
+            for key in ("signal_type", "light_state", "two_wheeler", "alternative_labels", "rider_of"):
                 if key in d:
                     a[key] = d[key]
     args.out.write_text(json.dumps(out), encoding="utf-8")
-    print(f"signal type {signal}, light state {lamps}, riders {riders}, occupants {occupants} -> {args.out}")
+    print(f"signal type {signal}, light state {lamps}, two-wheelers {wheels}, riders {riders}, "
+          f"occupants {occupants} -> {args.out}")
 
 
 if __name__ == "__main__":

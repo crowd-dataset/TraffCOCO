@@ -10,7 +10,7 @@ TraffCOCO labels everything on and beside the road in frames from the
 
 Every annotation is COCO-compatible. CROWD has 84,038 videos from 10,735 localities in 238 countries; sampling one frame every 20 seconds gives roughly 15 to 18 million frames.
 
-**How it works, in one paragraph.** No one can hand-label millions of frames from 238 countries, so the labels come from a *teacher*: a chain of open foundation models. A vision-language model (VLM) lists every object in the frame; each is mapped to a 416-class traffic ontology and boxed by an open-vocabulary grounder; two street-scene detectors add and correct boxes; the VLM is asked again about every box on a crop (in two option orders, so its position bias cancels); small classifiers settle what the VLM cannot see at this size (who a signal head is for, which lamp is lit); SAM 2 draws masks. The teacher is checked against human labels on public datasets, and then distilled into a fast *student* detector that can label the full set.
+**How it works, in one paragraph.** No one can hand-label millions of frames from 238 countries, so the labels come from a *teacher*: a chain of open foundation models. A vision-language model (VLM) lists every object in the frame; each is mapped to a 416-class traffic ontology and boxed by an open-vocabulary grounder; two street-scene detectors add and correct boxes; the VLM is asked again about every box on a crop (in two option orders, so its position bias cancels); small classifiers settle what the VLM cannot see at this size (who a signal head is for, which lamp is lit, motorcycle or scooter); SAM 2 draws masks. The teacher is checked against human labels on public datasets, and then distilled into a fast *student* detector that can label the full set.
 
 > **All figures are clickable:** each one opens an interactive version (zoom, hover for exact numbers).
 
@@ -46,11 +46,11 @@ The teacher's boxes are matched to **human labels** on public datasets by coarse
 | Pedestrian, cyclist or motorcyclist | Vistas, 2,971 people | **95.2%** (92.6%) |
 | Kind of sign (direction, parking, temporary, other) | Vistas, 1,751 signs | **90.3%** |
 | Lit lamp (red, yellow, green, off) | Bosch, 326 lights | **99.4%** when given, 97.5% given (VLM alone 79.4%, 86%) |
-| Vehicle type (car, motorcycle, scooter, auto-rickshaw, truck, bus) | FGVD India, 804 found vehicles | **81.7%**; 96.9% with scooter = motorcycle |
+| Vehicle type (car, motorcycle, scooter, auto-rickshaw, truck, bus) | FGVD India, 804 found vehicles | **92.0%** (81.7%); scooters 80.9% (31.5%) |
 
 [![fine labels](figures/fine_labels.png)](https://htmlpreview.github.io/?https://github.com/crowd-dataset/TraffCOCO/blob/main/figures/fine_labels.html)
 
-**Where it is strong and weak**, by group on Vistas: ahead on cars, people, traffic lights, motorcycles and trucks; behind on recall for streetlights, bicycles, buses and rare vehicles. Scooters are mostly called motorcycles (31.5% right). Sign text and most of the 416 fine classes have no human labels to check against yet.
+**Where it is strong and weak**, by group on Vistas: ahead on cars, people, traffic lights, motorcycles and trucks; behind on recall for streetlights, bicycles, buses and rare vehicles. Sign text and most of the 416 fine classes have no human labels to check against yet.
 
 [![per-group F1](figures/per_group.png)](https://htmlpreview.github.io/?https://github.com/crowd-dataset/TraffCOCO/blob/main/figures/per_group.html)
 
@@ -72,7 +72,7 @@ The same on held-out Vistas images:
 |---|---|
 | Teacher pipeline, end to end | **Done.** Runs on an NVIDIA DGX Spark (GB10), about 2.5 h per 100 frames with a vLLM-served scene VLM. |
 | Checks against human labels (Vistas, IDD, Bosch, FGVD), six baselines, bootstrap intervals | **Done** (results above). |
-| Specialist steps (signal type, lamp state, riders, occupants) | **Done**, each measured against human labels (signal type and lamp state on data they were not fitted on). |
+| Specialist steps (signal type, lamp state, two-wheeler type, riders, occupants) | **Done**, each measured against human labels (signal type, lamp state and two-wheeler type on data they were not fitted on). |
 | Student experiment: a YOLO26m detector trained on teacher labels vs one trained on human labels, same 2,000 Vistas training images | **Running.** Teacher labels are being made (folder 8 of 20); training and scoring follow automatically. Expected around 4 December. |
 | People checking the LLM-reviewed CROWD numbers | **Waiting for reviewers.** A review page is ready; no answers yet. |
 | Labelling CROWD at scale (2–3 M frames) | **Not started**; needs a larger compute allocation. |
@@ -126,7 +126,7 @@ flowchart LR
     O --> G[Grounding<br/>LocateAnything-3B]
     G --> D[Detector fusion<br/>YOLO11x +<br/>Mask2Former Vistas]
     D --> V[Verification<br/>VLM asked per box,<br/>in two option orders]
-    V --> X[Specialists<br/>signal type, lamp state,<br/>riders, occupants]
+    V --> X[Specialists<br/>signal type, lamp state,<br/>two-wheeler, riders, occupants]
     X --> M[SAM 2.1<br/>instance masks]
     F --> R[Surface segmentation<br/>Mask2Former Vistas]
     M --> E[Export<br/>COCO, YOLO, surfaces;<br/>full + high-precision]
@@ -145,6 +145,7 @@ flowchart LR
 | Conflict check (verification) | Scene VLM | When two labels claim one box (merged duplicates, or a box of another class nested in it), the VLM sees a crop with the box drawn in red and picks the label; the box is kept, relabelled or dropped as a duplicate. Every other vehicle and road-user box is asked its class among the common ones (car, SUV, van, pickup, truck, bus, motorcycle, bicycle, pedestrian; for people also cyclist and motorcyclist), "two or more separate objects" and "not a vehicle or person"; boxes of a description that was grounded to more than one box also get every vehicle and road-user label in the frame. Every cyclist or motorcyclist box is also asked its rider type, and a rider then takes the class of the motorcycle or bicycle under it; a pedestrian box standing on a detected bicycle or motorcycle (at least 15% of the person on the vehicle, 20% of the vehicle under the person, the vehicle's top more than a fifth of the way down the person box) becomes its rider. An answer that would change a box is asked again with the options reversed and used only if both agree (small VLMs favour options by position); vehicle and person boxes are always asked in both orders, a rare subtype such as "kei car" picked in one order only gives way to the common class picked in the other, and they are dropped only when both orders reject them. A relabel is also skipped when the chosen label belongs to a neighbour lying inside the box. Sign, road-marking, roadside and temporary-object boxes are verified one by one against their own label, the classes the ontology lists as confusable with it, "several objects" and "none of these"; sign boxes are also offered shop sign, billboard, the general traffic-sign class (`unreadable_traffic_sign`, named as any other or unreadable sign) and "not a sign" (dropped), on a crop at least 200 frame pixels across; streetlight boxes are also offered "a pole without a lamp" (dropped). Every vehicle traffic-light box is asked which lamp is lit (red, yellow, green, or none visible, which gives the stateless traffic-light class), since the scene model's state was shared by every box of a described light. About 1.2 s per question. A detector box keeps its detector group (the VLM may only pick a finer class of the same group, such as taxi for a car or a light's state), and it is not dropped on a "not seen" answer when the detector was at least 0.7 sure. |
 | Signal type | ResNet-18 trained on Mapillary Vistas training signal heads | Decides who each signal head is for: vehicles, pedestrians or cyclists. The VLM cannot tell at this size (median 26 px) and called most pedestrian heads vehicle lights. When the classifier is sure of another type (p >= 0.7; 0.9 for bicycle) the box moves to it and keeps the lamp the VLM read (`traffic_light_red` on a pedestrian head becomes `traffic_light_pedestrian_red`). Trained with `tools/train_signal_type.py`; the checkpoint `annotation_pipeline/models/signal_type/signal_type.pt` is not in git, and without it the step is skipped. |
 | Lamp state | ResNet-18 trained on the Bosch Small Traffic Lights training split | Reads which lamp of an upright vehicle light is lit (red, yellow, green or off). The VLM called most red lamps yellow, since lit red lamps on dashcam video are often blown out to orange or white. When the classifier is at least as sure as its threshold (p >= 0.88, fitted on a held-out Bosch sequence) of another state, the box takes it (`traffic_light_yellow` -> `traffic_light_red`). Horizontal heads keep the VLM's state, since their lamp order differs between countries. Trained with `tools/train_light_state.py`; the checkpoint `annotation_pipeline/models/light_state/light_state.pt` is not in git, and without it the step is skipped. |
+| Two-wheeler type | ResNet-18 trained on the FGVD training split (Indian roads) | Tells motorcycles from scooters; the VLM called most scooters motorcycles. A motorcycle or scooter box takes the other type when the classifier is at least as sure as its threshold (p >= 0.79, fitted on the FGVD validation split), before riders take their vehicle's class. Trained with `tools/train_two_wheeler.py`; the checkpoint `annotation_pipeline/models/two_wheeler/two_wheeler.pt` is not in git, and without it the step is skipped. |
 | Occupant check | Scene VLM | Drivers and passengers seen through a window are boxed as pedestrians. A pedestrian box lying at least 80% inside the box of a vehicle with a cabin (car, bus, truck, auto-rickshaw, ...) is asked "a person inside a vehicle or outside?" in both option orders and dropped when both say inside (`annotation_pipeline/pipeline/occupants.py`). |
 | Instance masks | SAM 2.1 Hiera Large | One mask per final box. Cones, posts and bollards are checked against their mask: boxes wider than tall are dropped, and a "cone" that does not narrow becomes `flexible_post`. Of two boxes in the same ontology group whose masks share at least 60% of the smaller mask, the smaller is dropped as a duplicate or fragment. |
 | Surface segmentation | `facebook/mask2former-swin-large-mapillary-vistas-semantic` | Per-pixel labels for 26 road and roadside classes: road, sidewalk, curb, bike lane, crossings, lane markings, terrain, vegetation, barriers, bridges and more. Also checks boxes: line markings come from these masks, and a guardrail or barrier whose SAM mask lies mostly on road, sidewalk or curb is dropped. Road, sidewalk and curb boxes are dropped (these areas come from the masks), and roadside boxes need support in the masks: a bollard box is dropped when half of it is Wall or Fence or 90% is Road, a guardrail box when under 10% is Guard Rail, Barrier or Fence, a median box when under 8% is Barrier or Curb; a flexible-post box reaching the top 30% of the frame or wider than 15% of it is a pole, not a post. |
@@ -204,7 +205,7 @@ The pipeline still reasons with the fine classes, and the export writes both lab
 ## Known issues
 
 - **Recall.** About 69% of Vistas objects of at least 24 px are found (63% on IDD). Distant streetlights, bicycles, buses and rare vehicles are missed most; bicycles, animals and "other vehicles" are not taken from the detectors, so only the scene VLM finds them.
-- **Two-wheelers.** Scooters are mostly called motorcycles (FGVD: 56 of 178 right).
+- **Two-wheelers.** The two-wheeler classifier brought scooters from 31.5% to 80.9% right on FGVD, but it was trained on Indian roads only; on 100 CROWD frames from 37 countries it changed 1 of 26 two-wheelers.
 - **Signs.** Shop and information boards are sometimes kept as traffic signs (IDD sign precision 35%), small real signs with a wrong class are sometimes dropped, and a real sign often gets the wrong sign class; sign text is not yet checked against human labels.
 - **Grounding.** LocateAnything sometimes boxes the wrong thing (a pillar as a "flexible post", tail lights as traffic lights) and samples at temperature 0.7, so runs are not deterministic. On a machine short of memory one grounding batch once took 34 hours; the teacher runner now has a stall watchdog.
 - **Scene VLM.** Qwen3-VL-8B loops in about a quarter of frames; the repeats are dropped and a follow-up question recovers most vehicles and road users, but signs and markings it never reached stay missing.
@@ -242,12 +243,14 @@ Tested with **Python 3.12.13** and [`uv`](https://docs.astral.sh/uv/). A CUDA GP
    ```bash
    uv run python main.py --images 5
    ```
-5. Optional: build the two classifier checkpoints (without them their steps are skipped). The signal-type classifier is trained on the Mapillary Vistas v2.0 training split, the lamp-state classifier on the Bosch Small Traffic Lights training split (`dataset_train_rgb.zip`, [Zenodo record 12706046](https://zenodo.org/records/12706046)):
+5. Optional: build the three classifier checkpoints (without them their steps are skipped). The signal-type classifier is trained on the Mapillary Vistas v2.0 training split, the lamp-state classifier on the Bosch Small Traffic Lights training split (`dataset_train_rgb.zip`, [Zenodo record 12706046](https://zenodo.org/records/12706046)), the two-wheeler classifier on the FGVD training split:
    ```bash
    uv run python tools/train_signal_type.py extract --vistas ~/datasets/mapillary-vistas --out signal_crops.npz
    uv run python tools/train_signal_type.py train --crops signal_crops.npz --out annotation_pipeline/models/signal_type/signal_type.pt
    uv run python tools/train_light_state.py extract --zip ~/datasets/bstld/dataset_train_rgb.zip --out light_crops.npz
    uv run python tools/train_light_state.py train --crops light_crops.npz --out annotation_pipeline/models/light_state/light_state.pt
+   uv run python tools/train_two_wheeler.py extract --fgvd ~/datasets/idd/IDD_FGVD --out two_wheeler_crops.npz
+   uv run python tools/train_two_wheeler.py train --crops two_wheeler_crops.npz --out annotation_pipeline/models/two_wheeler/two_wheeler.pt
    ```
 
 ### Command-line options
@@ -263,8 +266,8 @@ Tested with **Python 3.12.13** and [`uv`](https://docs.astral.sh/uv/). A CUDA GP
 
 `config` is a JSON file with the same keys as `default.config`; `main.py` stops with a list of any keys missing from it. The main groups:
 
-- **Stages:** `run_scene_understanding`, `run_ontology_reasoning`, `run_grounding`, `run_annotation`, `run_segmentation` (SAM 2), `run_surface_segmentation`, `run_conflict_check`, `run_signal_type`, `run_light_state`, `run_occupant_check`, `run_semantic_verification`, `run_yolo_training`, `run_yolo_inference`.
-- **Models:** `scene_understanding_backend` (`gemma`, `gemma4`, `qwen`, `smolvlm`, or `vllm` for Qwen served by a running vLLM server at `scene_understanding.vllm_url`) with its model ID under `scene_understanding`, `scene_understanding_prompt` (a file in `annotation_pipeline/prompts/`; `scene_compact.txt` for compact answers), `signal_type.checkpoint` and `light_state.checkpoint` (optional; defaults `annotation_pipeline/models/signal_type/signal_type.pt` and `annotation_pipeline/models/light_state/light_state.pt`), `ontology_reasoning.embedding`, `ontology_reasoning.ontology_file` (optional; default `traffic_ontology_v2.json`), `grounding.locate_anything_model_id`, `segmentation.sam2_model_id`, and `surface_segmentation` (`model_id`, `max_side`, and `classes`; an empty list keeps the 26 default classes).
+- **Stages:** `run_scene_understanding`, `run_ontology_reasoning`, `run_grounding`, `run_annotation`, `run_segmentation` (SAM 2), `run_surface_segmentation`, `run_conflict_check`, `run_signal_type`, `run_light_state`, `run_two_wheeler`, `run_occupant_check`, `run_semantic_verification`, `run_yolo_training`, `run_yolo_inference`.
+- **Models:** `scene_understanding_backend` (`gemma`, `gemma4`, `qwen`, `smolvlm`, or `vllm` for Qwen served by a running vLLM server at `scene_understanding.vllm_url`) with its model ID under `scene_understanding`, `scene_understanding_prompt` (a file in `annotation_pipeline/prompts/`; `scene_compact.txt` for compact answers), `signal_type.checkpoint`, `light_state.checkpoint` and `two_wheeler.checkpoint` (optional; defaults are the `.pt` files in their folders under `annotation_pipeline/models/`), `ontology_reasoning.embedding`, `ontology_reasoning.ontology_file` (optional; default `traffic_ontology_v2.json`), `grounding.locate_anything_model_id`, `segmentation.sam2_model_id`, and `surface_segmentation` (`model_id`, `max_side`, and `classes`; an empty list keeps the 26 default classes).
 - **Frame sampling:** `download_random_frames`, `num_images`, `interval_seconds` (20), `base_url`, `mapping` (`mapping.csv`), `local_output_root`, `delete_downloaded_videos`, and the filters `DAY_NIGHTS`, `VEHICLES`, `VIDEO_IDS` and `LOCATION_TREE` (continent → country → state → cities; use `unknown` when a country has no states):
   ```json
   "LOCATION_TREE": {
@@ -282,9 +285,9 @@ main.py                         pipeline entry point (all stages)
 annotation_pipeline/
   pipeline/                     scene understanding, ontology, grounding, annotation, de-duplication,
                                 detector fusion, conflict check (verification), signal type, lamp state,
-                                occupants, sign text, frame sampler
+                                two-wheeler type, occupants, sign text, frame sampler
   models/                       VLM backends (incl. vLLM), ontology index, LocateAnything, SAM 2,
-                                detector proposals, surface segmentation, signal-type and lamp-state classifiers
+                                detector proposals, surface segmentation, crop classifiers (signal type, lamp state, two-wheeler)
   prompts/                      scene-understanding prompts
   configs/settings.py           config loading
   tests/                        unit tests (pytest)
@@ -297,11 +300,13 @@ docs/results.md                 every measured result, newest first, with histor
 figures/                        README figures (PNG + interactive HTML) and figures/results.json
 tools/
   quality_gate.py               high-precision export (fit: fit_quality_gate.py)
-  apply_post_steps.py           brings an older export up to date (signal type, lamp state, riders, occupants)
+  apply_post_steps.py           brings an older export up to date (signal type, lamp state, two-wheeler, riders, occupants)
   baseline_detectors.py         zero-shot Grounding DINO, OWLv2 and YOLO-World baselines
   supervised_baselines.py       YOLO11x, Mask2Former and their union as baselines
   train_signal_type.py          trains the signal-type classifier
   train_light_state.py          trains the lamp-state classifier
+  train_two_wheeler.py          trains the motorcycle / scooter classifier
+  crop_training.py              training loop shared by the crop classifiers
   make_ontology_v3.py           builds the v3 ontology; to_ontology_v3.py converts an export
   make_readme_examples.py       builds figures/examples.{png,html} from a run
   make_result_figures.py        builds the result figures from figures/results.json

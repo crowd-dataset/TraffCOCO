@@ -99,6 +99,7 @@ images are such boxes).
 | Billboard or shop sign (Vistas, 2,559; Vistas itself is loose here) | 77.2% | 77.2% |
 | Truck or trailer (Vistas, 229) | 99.1% | 99.1% |
 | Lit lamp: red, yellow, green or off (Bosch, lights given a state) | 79.4% of 281 | 99.4% of 318 (lamp-state classifier) |
+| Vehicle type (FGVD, 804 found vehicles) | 81.7% | 92.0% (two-wheeler classifier) |
 
 Of the 518 Vistas pedestrian heads matched by a signal box, the pipeline
 called 73 pedestrian signals before the signal-type classifier and 415 (80%)
@@ -132,19 +133,23 @@ side or back.
 
 **Vehicle type (FGVD).** Each of the 948 FGVD vehicles is matched to the
 pipeline's vehicle box of highest IoU (at least 0.5), whatever its class
-(`evaluation/fgvd/vehicle_type.py`). 85% are found, and 81.7% of those have
-the right type:
+(`evaluation/fgvd/vehicle_type.py`). 85% are found. The scene VLM called most
+scooters motorcycles; the two-wheeler classifier (a ResNet-18 trained on the
+FGVD *training* split, threshold fitted on its validation split) raises the
+share of found vehicles with the right type from 81.7% to 92.0%:
 
-| FGVD type | Found | Right type |
-|---|---|---|
-| Car | 248 | 99.6% |
-| Motorcycle | 187 | 95.7% |
-| Scooter | 178 | 31.5% (119 called motorcycle) |
-| Auto-rickshaw | 118 | 93.2% |
-| Truck | 38 | 94.7% |
-| Bus | 29 | 100% |
+| FGVD type | Found | VLM alone | With the two-wheeler classifier |
+|---|---|---|---|
+| Car | 248 | 99.6% | 99.6% |
+| Motorcycle | 187 | 95.7% | 93.0% |
+| Scooter | 178 | 31.5% (119 called motorcycle) | 80.9% (31 called motorcycle) |
+| Auto-rickshaw | 118 | 93.2% | 93.2% |
+| Truck | 38 | 94.7% | 94.7% |
+| Bus | 29 | 100% | 100% |
 
-With scooters and motorcycles as one type, 96.9% are right.
+Training and test frames are both from Indian roads. On the 100 held-out
+CROWD frames from 37 countries it changed 1 of 26 two-wheelers (a
+step-through scooter that had been called a motorcycle).
 
 ### Verification: does asking twice help?
 

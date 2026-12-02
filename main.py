@@ -115,6 +115,7 @@ from annotation_pipeline.pipeline.frame_location import FrameLocations
 from annotation_pipeline.pipeline.occupants import drop_vehicle_occupants, occupant_candidates
 from annotation_pipeline.pipeline.light_state import assign_light_states
 from annotation_pipeline.pipeline.signal_type import assign_signal_types
+from annotation_pipeline.pipeline.two_wheeler import assign_two_wheeler_types
 from annotation_pipeline.models.segmentation.surface_segmenter import (
     SurfaceSegmenter,
     export_surface_coco,
@@ -3861,6 +3862,20 @@ def _run_conflict_check_safely(config, image_paths, detections_by_image) -> None
             logger.info("Light state: {}", counts)
         except Exception as exc:
             logger.error("Light state check failed, lamp states left unchanged: {}", exc)
+
+    # Motorcycle or scooter: the two-wheeler classifier, since the VLM calls
+    # most scooters motorcycles. Before the rider rule, so riders follow it.
+    if getattr(config.pipeline, "run_two_wheeler", True):
+        try:
+            counts = assign_two_wheeler_types(
+                image_paths,
+                detections_by_image,
+                class_ids={entry["class_name"]: entry.get("class_id") for entry in entries},
+                checkpoint=getattr(config.models, "two_wheeler_checkpoint", None) or None,
+            )
+            logger.info("Two-wheeler type: {}", counts)
+        except Exception as exc:
+            logger.error("Two-wheeler check failed, two-wheelers left unchanged: {}", exc)
 
     # A rider's class follows the (checked) vehicle they ride.
     align_rider_labels(
