@@ -1,5 +1,26 @@
 # TraffCOCO YOLO training
 
+This folder trains and runs the **student**: an Ultralytics YOLO26 detector
+trained on the labels the teacher pipeline wrote, so that frames can be
+labelled in milliseconds instead of the teacher's minute and a half (see the
+[main README](../README.md#key-terms)).
+
+- **As part of a pipeline run.** With `run_yolo_training` and
+  `run_yolo_inference` on in `config`, `main.py` trains on the run's own
+  export (`outputs/YOLO_FORMAT/data.yaml`) after the export stage, then runs
+  the trained model. Defaults: YOLO26n, 640 px, 100 epochs, early stop
+  after 20 epochs without improvement (`config.yaml`, or the options of
+  `train.py`); an interrupted run resumes from its last epoch.
+- **On its own.**
+  ```bash
+  uv run python training/train.py                          # trains on outputs/YOLO_FORMAT/data.yaml (--data, --epochs, ...)
+  uv run python training/validate.py                       # scores training/weights/best.pt on the validation split
+  uv run python training/inference.py --source random_frames   # predictions under outputs/inference/
+  ```
+- **The teacher-vs-human experiment** (does a detector trained on teacher
+  labels do as well as one trained on human labels?) uses its own scripts in
+  [evaluation/student/](../evaluation/student/README.md).
+
 ## Canonical layout
 
 ```text

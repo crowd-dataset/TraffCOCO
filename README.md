@@ -4,25 +4,91 @@
 
 TraffCOCO labels everything on and beside the road in frames from the
 [CROWD](https://github.com/crowd-dataset/crowd) dashcam dataset:
-- **Road users and vehicles:** cars, buses, auto rickshaws, cyclists, pedestrians and others.
+- **Road users and vehicles:** cars, buses, auto rickshaws, scooters, cyclists, pedestrians and others.
 - **The road surface and its structure:** road, sidewalk, curb, bike lane, crossings, lane markings and terrain.
 - **Traffic control:** each traffic light's lit lamp, who each signal is for, and each sign's text with its language and English meaning, in any script.
-
-Every annotation is COCO-compatible. CROWD has 84,038 videos from 10,735 localities in 238 countries; sampling one frame every 20 seconds gives roughly 15 to 18 million frames.
-
-**How it works, in one paragraph.** No one can hand-label millions of frames from 238 countries, so the labels come from a *teacher*: a chain of open foundation models. A vision-language model (VLM) lists every object in the frame; each is mapped to a 416-class traffic ontology and boxed by an open-vocabulary grounder; two street-scene detectors add and correct boxes; the VLM is asked again about every box on a crop (in two option orders, so its position bias cancels); small classifiers settle what the VLM cannot see at this size (who a signal head is for, which lamp is lit, motorcycle or scooter); SAM 2 draws masks. The teacher is checked against human labels on public datasets, and then distilled into a fast *student* detector that can label the full set.
 
 > **All figures are clickable:** each one opens an interactive version (zoom, hover for exact numbers).
 
 [![examples](figures/examples.png)](https://htmlpreview.github.io/?https://github.com/crowd-dataset/TraffCOCO/blob/main/figures/examples.html)
 
-*Left: CROWD frames from Japan, India and the Netherlands, by day and at night. Right: the teacher's output. Boxes and instance masks are objects, tinted regions are road-surface classes, and sign labels show the sign's meaning: the Toyokawa sign 次の信号 左折 is exported with `text`, `language: Japanese` and `meaning: next signal: turn left`.*
+*Left: CROWD frames from Japan, India and the Netherlands, by day and at night. Right: TraffCOCO's labels. Boxes and instance masks are objects, tinted regions are road-surface classes, and sign labels show the sign's meaning: the Toyokawa sign 次の信号 左折 is exported with `text`, `language: Japanese` and `meaning: next signal: turn left`.*
 
-**New here?** Read [Results](#results) for what the teacher achieves, [Project status](#project-status) for what is done and what is running, and [Pipeline](#pipeline) for how it works. Every measured number, with its history, is in [docs/results.md](docs/results.md); how each is reproduced is in [evaluation/README.md](evaluation/README.md).
+## In short
+
+- **What.** A dataset of labelled traffic scenes from all over the world. [CROWD](https://github.com/crowd-dataset/crowd) has 84,038 dashcam videos from 10,735 places in 238 countries; one frame every 20 seconds gives 15 to 18 million frames. Labels are COCO-compatible boxes and masks over a 416-class traffic ontology, plus light states and sign text.
+- **How.** Nobody can hand-label millions of frames, so the labels are made by a *teacher*: a chain of open AI models that look at each frame, find and box every traffic object, check their own answers and fix what they get wrong. The teacher is slow (about 1.5 minutes per frame), so a fast *student* detector is trained on its labels to label the full set.
+- **How good.** Against labels drawn by people, the teacher's boxes are right 81% of the time on worldwide street images (Mapillary Vistas) and 77% on Indian roads (IDD), and it finds 69% and 63% of the objects. It beats every detector it was compared with, including the ones it is built from. Its fine labels (light state, who a signal is for, scooter or motorcycle, ...) are 92-99% right where people have labelled them.
+- **Where it stands.** The teacher works end to end and is measured. The student experiment is running. Labelling CROWD at full scale, checks by people on CROWD frames, and the public release are still to come; see [Project status](#project-status).
+- **Where to start.** Read [Key terms](#key-terms) and [How it works](#how-it-works), then [Results](#results). To run it, see [Getting started](#getting-started).
+
+## Contents
+
+- [Key terms](#key-terms)
+- [How it works](#how-it-works)
+- [Results](#results)
+- [Project status](#project-status)
+- [Why TraffCOCO](#why-traffcoco) and [Research plan](#research-plan)
+- [Getting started](#getting-started)
+- [Reference](#reference): pipeline stages in detail, output format, ontology, command line, configuration, repository layout
+- [Known issues](#known-issues)
+- [Further reading](#further-reading)
+
+## Key terms
+
+| Term | Meaning here |
+|---|---|
+| **Teacher** | The slow, careful labelling pipeline in this repository (`main.py`). It makes the labels. |
+| **Student** | A fast detector (YOLO26) trained on the teacher's labels, to label millions of frames quickly (`training/`). |
+| **VLM** | Vision-language model: an AI model that looks at an image and answers in text. Here Qwen3-VL-8B or Gemma. It lists the objects in a frame and answers check questions about single boxes. |
+| **Grounding** | Turning a name ("red octagonal stop sign") into a box in the image. Done by LocateAnything-3B. |
+| **Ontology** | The list of 416 *fine classes* the teacher can use (`traffic_ontology_v2.json`), from `car` and `matatu` to `traffic_light_pedestrian_red` and `speed_limit_sign`. The export also groups them into 60 *box classes* (v3) for training detectors. |
+| **Coarse group** | What the scores compare: about 25 broad groups such as car, person, rider, traffic light, traffic sign. Public datasets label these, but not the fine classes. |
+| **Detector proposals** | Boxes from two ordinary street-scene detectors (YOLO11x, Mask2Former trained on Mapillary Vistas) that the teacher fuses with its own. |
+| **Verification** | After boxing, the VLM is asked about each box again on a cropped view ("is this a car, a van, a truck, or not a vehicle?"). Every question is asked twice with the answer options in opposite orders, and a box is changed only when both answers agree, because small VLMs tend to favour an option by its position. |
+| **Specialists** | Three small image classifiers that settle what the VLM cannot see at dashcam resolution: who a signal head is for, which lamp is lit, and motorcycle or scooter. Plus two rules: a person on a two-wheeler is its rider, and a person inside a vehicle is not a pedestrian. |
+| **Full / high-precision export** | Every run writes all its boxes (*full export*), and a second copy that keeps only boxes the teacher is confident about (*high-precision export*, about 90% right, fewer objects). |
+| **IoU** | Intersection over union: how much two boxes overlap, from 0 (not at all) to 1 (identical). 0.5 is the usual bar for "same object". |
+| **Precision, recall, F1** | Precision: share of the teacher's boxes that match a human box. Recall: share of human boxes the teacher found. F1: their harmonic mean. |
+| **Held-out** | Images that were not used to build or tune anything they are tested with, so the score is fair. |
+| **Baseline** | Another method run on the same images for comparison. |
+| **>= 24 px** | Only objects at least 24 pixels across (on their shorter side) are scored. Many human-labelled objects are only a few pixels, which no method finds; both numbers are reported. |
+
+## How it works
+
+Each frame goes through these steps (`main.py`):
+
+1. **Describe.** A VLM lists every traffic-related object in the frame, with a short description, the light state of traffic lights, and for signs the exact text, its language and its English meaning.
+2. **Name.** Each object is matched to the closest of the 416 ontology classes (a text search with BGE embeddings and FAISS).
+3. **Box.** LocateAnything-3B draws a box for each named object.
+4. **Fuse with detectors.** YOLO11x and a Mask2Former model trained on Mapillary Vistas propose boxes for cars, people, signs, lights, trucks, buses and a few more. Where a detector agrees with the teacher, the detector's tighter box is kept with the teacher's finer label; detector boxes the teacher missed are added; teacher boxes of these groups that no detector confirms are dropped.
+5. **Verify.** The VLM is asked about each box on a crop, in two option orders (see [Key terms](#key-terms)), and may relabel or drop it.
+6. **Specialists.** Classifiers decide who each signal head is for (Vistas-trained), which lamp is lit (Bosch-trained) and motorcycle or scooter (FGVD-trained); rules turn people on two-wheelers into riders and drop people seen inside vehicles.
+7. **Masks and surfaces.** SAM 2.1 draws a mask for every box, and a Mask2Former model labels the road surface per pixel (road, sidewalk, curb, bike lane, crossings, markings, ...). Both are also used to drop implausible boxes.
+8. **Export.** COCO and YOLO files, split by video, in a full and a high-precision copy.
+
+```mermaid
+flowchart LR
+    F[CROWD frame<br/>every 20 s] --> S[1 Describe<br/>scene VLM]
+    S --> O[2 Name<br/>416-class ontology]
+    O --> G[3 Box<br/>LocateAnything-3B]
+    G --> D[4 Fuse<br/>YOLO11x +<br/>Mask2Former]
+    D --> V[5 Verify<br/>VLM per box,<br/>two option orders]
+    V --> X[6 Specialists<br/>signal type, lamp state,<br/>two-wheeler, riders, occupants]
+    X --> M[7 SAM 2.1 masks]
+    F --> R[7 Surface<br/>segmentation]
+    M --> E[8 Export<br/>full + high precision]
+    R --> E
+    E --> T[Student<br/>YOLO26]
+```
+
+The teacher is then checked against human labels on four public datasets (next section; how in [evaluation/README.md](evaluation/README.md)). Each step is described in detail under [Reference](#pipeline-stages-in-detail).
 
 ## Results
 
-The teacher's boxes are matched to **human labels** on public datasets by coarse group (car, person, rider, traffic light, traffic sign, billboard, crosswalk, ...) at IoU 0.5, and compared with six detectors scored the same way. Each baseline is scored at the threshold that gives its best F1 on the test images themselves, which favours it.
+*Measured 29 November to 2 December 2026. Every number below, with how it was made and its history, is in [docs/results.md](docs/results.md).*
+
+**How to read the numbers.** The teacher's boxes are compared with boxes that **people drew** on public datasets. A box counts as right when it has the same coarse group (car, person, rider, traffic light, traffic sign, billboard, crosswalk, ...) as a human box and overlaps it by IoU 0.5 or more. *Precision* is the share of the teacher's boxes that are right, *recall* the share of the human boxes the teacher found, and *F1* combines both (higher is better; 1.0 is perfect). Six other detectors are scored the same way. Each of them is given the score threshold that gives its best F1 on the test images themselves, which favours them; the teacher gets no such help. See [Key terms](#key-terms) for the words used here.
 
 | Test set | What it tests | Precision | Recall | F1 | Best baseline F1 |
 |---|---|---|---|---|---|
@@ -70,11 +136,11 @@ The same on held-out Vistas images:
 
 | Part | State |
 |---|---|
-| Teacher pipeline, end to end | **Done.** Runs on an NVIDIA DGX Spark (GB10), about 2.5 h per 100 frames with a vLLM-served scene VLM. |
+| Teacher pipeline, end to end | **Done.** Runs on an NVIDIA DGX Spark (GB10), about 2.5 h per 100 frames with the scene VLM served by vLLM. |
 | Checks against human labels (Vistas, IDD, Bosch, FGVD), six baselines, bootstrap intervals | **Done** (results above). |
-| Specialist steps (signal type, lamp state, two-wheeler type, riders, occupants) | **Done**, each measured against human labels (signal type, lamp state and two-wheeler type on data they were not fitted on). |
-| Student experiment: a YOLO26m detector trained on teacher labels vs one trained on human labels, same 2,000 Vistas training images | **Running.** Teacher labels are being made (folder 8 of 20); training and scoring follow automatically. Expected around 4 December. |
-| People checking the LLM-reviewed CROWD numbers | **Waiting for reviewers.** A review page is ready; no answers yet. |
+| Specialist steps (signal type, lamp state, two-wheeler type, riders, occupants) | **Done**, each measured against human labels (the three classifiers on data they were not fitted on). |
+| Student experiment: YOLO26m trained on teacher labels vs on human labels, same 2,000 Vistas training images | **Running.** Teacher labels are being made (folder 8 of 20); training and scoring follow automatically. Expected around 4 December. |
+| People checking the CROWD numbers that an LLM reviewed | **Waiting for reviewers.** A review page is ready; no answers yet. |
 | Labelling CROWD at scale (2–3 M frames) | **Not started**; needs a larger compute allocation. |
 | Release: licence, face and plate blurring, datasheet, benchmark splits | **Not started.** |
 
@@ -115,24 +181,67 @@ Three things are missing at scale:
 
 **Leakage control:** train, validation and test splits are assigned per *video*, by hashing the video ID (80 / 10 / 10). Frames from one drive, which look nearly the same, never end up on both sides of a split.
 
-## Pipeline
+## Getting started
 
-The teacher is a chain of open models, run per frame from `main.py`:
+[![Python Version](https://img.shields.io/badge/python-3.12.13-blue.svg)](https://www.python.org/downloads/release/python-31213/)
+[![Package Manager: uv](https://img.shields.io/badge/package%20manager-uv-green)](https://docs.astral.sh/uv/)
 
-```mermaid
-flowchart LR
-    F[CROWD frame<br/>every 20 s] --> S[Scene VLM<br/>objects, light state,<br/>sign text, language,<br/>meaning]
-    S --> O[Ontology<br/>BGE + FAISS over<br/>416 fine classes]
-    O --> G[Grounding<br/>LocateAnything-3B]
-    G --> D[Detector fusion<br/>YOLO11x +<br/>Mask2Former Vistas]
-    D --> V[Verification<br/>VLM asked per box,<br/>in two option orders]
-    V --> X[Specialists<br/>signal type, lamp state,<br/>two-wheeler, riders, occupants]
-    X --> M[SAM 2.1<br/>instance masks]
-    F --> R[Surface segmentation<br/>Mask2Former Vistas]
-    M --> E[Export<br/>COCO, YOLO, surfaces;<br/>full + high-precision]
-    R --> E
-    E --> T[Student<br/>YOLO26]
-```
+**You need** a Linux machine with an NVIDIA GPU, Python 3.12.13 and [`uv`](https://docs.astral.sh/uv/). The pipeline was developed and run on an NVIDIA DGX Spark (GB10, 128 GB of memory shared by CPU and GPU); the models are loaded one stage at a time, but smaller GPUs have not been tested. Model weights are downloaded from Hugging Face on first use.
+
+1. **Install `uv`:**
+   ```bash
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+   ```
+   On Windows (PowerShell): `irm https://astral.sh/uv/install.ps1 | iex`. If `uv` reports `Permission denied` under `~/.local/share/uv`, make sure you own that folder (`chown -R "$(id -un)" ~/.local/share/uv`).
+2. **Clone and install** the locked environment:
+   ```bash
+   git clone https://github.com/crowd-dataset/TraffCOCO
+   cd TraffCOCO
+   uv python install 3.12.13
+   uv sync --frozen
+   ```
+   On aarch64 (e.g. DGX Spark) `flash-attn` and `decord` have no wheels: use `uv sync --frozen --no-install-package flash-attn --no-install-package decord`. LocateAnything then falls back to SDPA attention.
+3. **Create your configuration** from the defaults. Both files are required:
+   ```bash
+   cp default.config config
+   cp default.secret secret
+   ```
+   `secret` holds the file-server credentials used to download CROWD videos (leave them empty for public access).
+4. **Choose the input frames.** The pipeline labels the images in `random_frames/`.
+   - *CROWD frames:* with `"download_random_frames": true` (the default) and `random_frames/` empty, it downloads CROWD videos and cuts frames, filtered by the place, time-of-day and vehicle settings in `config` (see [Configuration](#configuration)).
+   - *Your own images:* put `.jpg` or `.png` files in `random_frames/`; existing images are never overwritten or re-downloaded.
+5. **Optional, much faster: serve the scene VLM with vLLM.** In a separate environment with [vLLM](https://github.com/vllm-project/vllm) installed:
+   ```bash
+   vllm serve Qwen/Qwen3-VL-8B-Instruct --port 8011 --max-model-len 16384 --limit-mm-per-prompt '{"image": 1}' --gpu-memory-utilization 0.3
+   ```
+   and set `"scene_understanding_backend": "vllm"` and `"scene_understanding_prompt": "scene_compact.txt"` in `config` (the server address is `scene_understanding.vllm_url`). Verification and the occupant check then also go through the server, several questions at a time.
+6. **Optional: build the three classifier checkpoints.** They are not in git; without them their steps are skipped and the VLM's answer stands. The signal-type classifier is trained on the Mapillary Vistas v2.0 training split, the lamp-state classifier on the Bosch Small Traffic Lights training split (`dataset_train_rgb.zip`, [Zenodo record 12706046](https://zenodo.org/records/12706046)), the two-wheeler classifier on the FGVD training split. Cutting the crops takes minutes to an hour; training takes minutes on a GPU:
+   ```bash
+   uv run python tools/train_signal_type.py extract --vistas ~/datasets/mapillary-vistas --out signal_crops.npz
+   uv run python tools/train_signal_type.py train --crops signal_crops.npz --out annotation_pipeline/models/signal_type/signal_type.pt
+   uv run python tools/train_light_state.py extract --zip ~/datasets/bstld/dataset_train_rgb.zip --out light_crops.npz
+   uv run python tools/train_light_state.py train --crops light_crops.npz --out annotation_pipeline/models/light_state/light_state.pt
+   uv run python tools/train_two_wheeler.py extract --fgvd ~/datasets/idd/IDD_FGVD --out two_wheeler_crops.npz
+   uv run python tools/train_two_wheeler.py train --crops two_wheeler_crops.npz --out annotation_pipeline/models/two_wheeler/two_wheeler.pt
+   ```
+7. **Run** the pipeline, here on 5 frames:
+   ```bash
+   uv run python main.py --images 5
+   ```
+8. **Look at the result.** `outputs/FINAL/visualizations/` has one picture per frame like the figure above; the labels are in `outputs/COCO_FORMAT/annotations/instances_final.json` (see [Output format](#output-format)). For the high-precision copy:
+   ```bash
+   uv run python -m tools.quality_gate --instances outputs/COCO_FORMAT/annotations/instances_final.json
+   ```
+9. **Run the tests:**
+   ```bash
+   uv run --with pytest pytest annotation_pipeline/tests
+   ```
+
+To score your own run against human labels, or to rerun the baselines, follow [evaluation/README.md](evaluation/README.md).
+
+## Reference
+
+### Pipeline stages in detail
 
 | Stage | Model | What it does |
 |---|---|---|
@@ -154,7 +263,7 @@ flowchart LR
 | High-precision export | `tools/quality_gate.py` | A second copy (`instances_precise.json`) keeps only boxes that pass a confidence cut-off for their group and source (a detector box grounding also found, a detector box alone, or a grounding box alone), fitted on 200 Vistas images for 92% precision, then a small gradient-boosted veto. |
 | Student | YOLO26 | Training and inference in `training/`. |
 
-### Output format
+#### Output format
 
 Per run, under `outputs/`:
 
@@ -193,7 +302,7 @@ An object annotation carries the usual COCO fields plus its provenance. Signs wi
 
 In the `_v3` files the category is the v3 box class and `attributes.fine_type` holds the fine class (here `direction_sign` and `guide_information_sign`). Each image of a CROWD frame (`<video_id>_<second>.png`) also has a `location` read from `mapping.csv`: `video_id`, `second`, `city`, `state`, `country`, `iso3`, `continent` and `time_of_day` (the second picks the city when a video passes through several); frames of other datasets have none.
 
-### Ontology v3
+#### Ontology v3
 
 The v2 ontology (`traffic_ontology_v2.json`) has 416 fine classes. On 1,160 Mapillary Vistas and 200 CROWD frames, 204 of them were never predicted and 130 had fewer than 10 boxes. 47 were the same object under another name or with its text in another language (`guardrail` and `guard_rail`, `bakkie` and `pickup_truck`, `stop_sign_cn` and `stop_sign`, `traffic_light_bus` and `bus_signal`, ...), signal classes mixed the device with its light state (`traffic_light_3_phase` next to `traffic_light_red`), several vehicle classes were one vehicle under local names (`matatu`, `danfo`, `dala_dala`), and some were ground areas the surface masks already label. `traffic_ontology_v3.json` keeps the fine classes and adds a level above them:
 
@@ -202,58 +311,7 @@ The v2 ontology (`traffic_ontology_v2.json`) has 416 fine classes. On 1,160 Mapi
 
 The pipeline still reasons with the fine classes, and the export writes both label sets. The mapping lives in `tools/make_ontology_v3.py`, which writes the JSON (`--check` tests that the file is up to date); `tools/to_ontology_v3.py --instances <export>` converts an existing export, the full or the gated one. To let the ontology search use the v3 fine list (without the duplicates), set `ontology_reasoning.ontology_file` to `traffic_ontology_v3.json`; its search index is cached under its own name.
 
-## Known issues
-
-- **Recall.** About 69% of Vistas objects of at least 24 px are found (63% on IDD). Distant streetlights, bicycles, buses and rare vehicles are missed most; bicycles, animals and "other vehicles" are not taken from the detectors, so only the scene VLM finds them.
-- **Two-wheelers.** The two-wheeler classifier brought scooters from 31.5% to 80.9% right on FGVD, but it was trained on Indian roads only; on 100 CROWD frames from 37 countries it changed 1 of 26 two-wheelers.
-- **Signs.** Shop and information boards are sometimes kept as traffic signs (IDD sign precision 35%), small real signs with a wrong class are sometimes dropped, and a real sign often gets the wrong sign class; sign text is not yet checked against human labels.
-- **Grounding.** LocateAnything sometimes boxes the wrong thing (a pillar as a "flexible post", tail lights as traffic lights) and samples at temperature 0.7, so runs are not deterministic. On a machine short of memory one grounding batch once took 34 hours; the teacher runner now has a stall watchdog.
-- **Scene VLM.** Qwen3-VL-8B loops in about a quarter of frames; the repeats are dropped and a follow-up question recovers most vehicles and road users, but signs and markings it never reached stay missing.
-- **One description, several boxes.** A sign's text is decided once per described object; when that object's query returns several boxes, the text is attached to none of them.
-- **Video overlays.** Channel logos and titles in frame corners are dropped; captions across the middle of the picture are not caught.
-
-Older known issues and the fixes already made are listed in [docs/results.md](docs/results.md#history).
-
-## Getting started
-
-[![Python Version](https://img.shields.io/badge/python-3.12.13-blue.svg)](https://www.python.org/downloads/release/python-31213/)
-[![Package Manager: uv](https://img.shields.io/badge/package%20manager-uv-green)](https://docs.astral.sh/uv/)
-
-Tested with **Python 3.12.13** and [`uv`](https://docs.astral.sh/uv/). A CUDA GPU is needed for the models. On aarch64 (e.g. DGX Spark) `flash-attn` and `decord` have no wheels: install with `uv sync --frozen --no-install-package flash-attn --no-install-package decord`. LocateAnything then falls back to SDPA attention.
-
-1. Install `uv`:
-   ```bash
-   curl -LsSf https://astral.sh/uv/install.sh | sh
-   ```
-   On Windows (PowerShell): `irm https://astral.sh/uv/install.ps1 | iex`. If `uv` reports `Permission denied` under `~/.local/share/uv`, make sure you own that folder (`chown -R "$(id -un)" ~/.local/share/uv`).
-2. Clone the repository and install the locked environment:
-   ```bash
-   git clone https://github.com/crowd-dataset/TraffCOCO
-   cd TraffCOCO
-   uv python install 3.12.13
-   uv sync --frozen
-   ```
-3. Create your configuration and secrets from the defaults. Both files are required:
-   ```bash
-   cp default.config config
-   cp default.secret secret
-   ```
-   `secret` holds the file-server credentials used to download CROWD videos (leave them empty for public access).
-4. Run the pipeline on a few frames:
-   ```bash
-   uv run python main.py --images 5
-   ```
-5. Optional: build the three classifier checkpoints (without them their steps are skipped). The signal-type classifier is trained on the Mapillary Vistas v2.0 training split, the lamp-state classifier on the Bosch Small Traffic Lights training split (`dataset_train_rgb.zip`, [Zenodo record 12706046](https://zenodo.org/records/12706046)), the two-wheeler classifier on the FGVD training split:
-   ```bash
-   uv run python tools/train_signal_type.py extract --vistas ~/datasets/mapillary-vistas --out signal_crops.npz
-   uv run python tools/train_signal_type.py train --crops signal_crops.npz --out annotation_pipeline/models/signal_type/signal_type.pt
-   uv run python tools/train_light_state.py extract --zip ~/datasets/bstld/dataset_train_rgb.zip --out light_crops.npz
-   uv run python tools/train_light_state.py train --crops light_crops.npz --out annotation_pipeline/models/light_state/light_state.pt
-   uv run python tools/train_two_wheeler.py extract --fgvd ~/datasets/idd/IDD_FGVD --out two_wheeler_crops.npz
-   uv run python tools/train_two_wheeler.py train --crops two_wheeler_crops.npz --out annotation_pipeline/models/two_wheeler/two_wheeler.pt
-   ```
-
-### Command-line options
+#### Command-line options
 
 | Option | Meaning |
 |---|---|
@@ -262,7 +320,7 @@ Tested with **Python 3.12.13** and [`uv`](https://docs.astral.sh/uv/). A CUDA GP
 | `--no-sam-segmentation` | Skip SAM 2 instance masks. |
 | `--no-yolopv2` | Skip YOLOPv2 road perception. |
 
-### Configuration
+#### Configuration
 
 `config` is a JSON file with the same keys as `default.config`; `main.py` stops with a list of any keys missing from it. The main groups:
 
@@ -278,7 +336,7 @@ Tested with **Python 3.12.13** and [`uv`](https://docs.astral.sh/uv/). A CUDA GP
   `mapping.csv` lists every CROWD locality with its videos, time of day and vehicle type; it comes from [crowd-dataset/crowd](https://github.com/crowd-dataset/crowd).
 - **Limits and output:** `confidence_threshold`, `max_objects_per_image`, `locate_anything_batch_size`, `gemma_batch_size`, `save_raw_outputs`, `save_visualizations`, `save_intermediate_cache`, `benchmark`, `logger_level`.
 
-### Repository layout
+#### Repository layout
 
 ```text
 main.py                         pipeline entry point (all stages)
@@ -313,7 +371,7 @@ tools/
 mapping.csv                     CROWD localities and videos
 ```
 
-### Rebuilding the figures
+#### Rebuilding the figures
 
 ```bash
 uv run --with plotly python tools/make_readme_examples.py --frames random_frames --outputs outputs
@@ -322,11 +380,27 @@ uv run --with plotly==5.24.1 --with kaleido==0.2.1 python tools/make_result_figu
 
 The second reads `figures/results.json`, which holds the numbers printed by the commands in [evaluation/README.md](evaluation/README.md).
 
-### Tests
+## Known issues
 
-```bash
-uv run --with pytest pytest annotation_pipeline/tests
-```
+- **Recall.** About 69% of Vistas objects of at least 24 px are found (63% on IDD). Distant streetlights, bicycles, buses and rare vehicles are missed most; bicycles, animals and "other vehicles" are not taken from the detectors, so only the scene VLM finds them.
+- **Two-wheelers.** The two-wheeler classifier brought scooters from 31.5% to 80.9% right on FGVD, but it was trained on Indian roads only; on 100 CROWD frames from 37 countries it changed 1 of 26 two-wheelers.
+- **Signs.** Shop and information boards are sometimes kept as traffic signs (IDD sign precision 35%), small real signs with a wrong class are sometimes dropped, and a real sign often gets the wrong sign class; sign text is not yet checked against human labels.
+- **Grounding.** LocateAnything sometimes boxes the wrong thing (a pillar as a "flexible post", tail lights as traffic lights) and samples at temperature 0.7, so runs are not deterministic. On a machine short of memory one grounding batch once took 34 hours; the teacher runner now has a stall watchdog.
+- **Scene VLM.** Qwen3-VL-8B loops in about a quarter of frames; the repeats are dropped and a follow-up question recovers most vehicles and road users, but signs and markings it never reached stay missing.
+- **One description, several boxes.** A sign's text is decided once per described object; when that object's query returns several boxes, the text is attached to none of them.
+- **Video overlays.** Channel logos and titles in frame corners are dropped; captions across the middle of the picture are not caught.
+
+Older known issues and the fixes already made are listed in [docs/results.md](docs/results.md#history).
+
+## Further reading
+
+| Document | What is in it |
+|---|---|
+| [docs/results.md](docs/results.md) | Every measured result, current first, then the history of earlier checks and fixes |
+| [evaluation/README.md](evaluation/README.md) | The test sets, the matching rules, and the commands behind every number |
+| [evaluation/vistas/README.md](evaluation/vistas/README.md) | The Mapillary Vistas scripts (ground truth, scorer, fine labels, order ablation) |
+| [evaluation/student/README.md](evaluation/student/README.md) | The teacher- vs human-label detector experiment |
+| [training/README.md](training/README.md) | Training and running the YOLO26 student |
 
 ## License
 
