@@ -180,8 +180,29 @@ gives 80.6%, with 83% of the 1,775 changes right.
   the boxes would be heads only while the pipeline boxes whole lamp posts.
 - **Splitting huge panoptic boxes.** Only 22 of the 3,257 false boxes on the
   held-out Vistas images cover more than a quarter of the frame.
-- **Detector proposals for bicycles, animals and other vehicles** would
-  recover about 150 Vistas objects (about +0.004 F1); left for the next full run.
+- **Detector proposals for bicycles, animals and other vehicles**
+  (implemented 2026-12-02 behind `detector_proposals.extra_groups`, off by
+  default until a full run has tested it). The pipeline takes no detector boxes for these
+  groups, so only the scene VLM finds them. Simulated on the existing runs
+  by adding Mask2Former and YOLO11x boxes of these groups (confidence >= 0.7)
+  that no teacher box covers, without the verification step (so precision
+  is a lower bound), objects of at least 24 px:
+
+  | Group | Vistas F1 now -> with proposals | IDD F1 now -> with proposals |
+  |---|---|---|
+  | Bicycle | 0.576 -> 0.679 (recall 46% -> 69%) | 0.600 -> 0.625 |
+  | Animal | 0.231 -> 0.605 (recall 16% -> 68%) | 0.267 -> 0.500 |
+  | Other vehicle | 0.134 -> 0.418 (recall 7.5% -> 35%) | 0.562 -> 0.639 |
+  | All groups | 0.747 -> 0.749 | 0.696 -> 0.701 |
+
+  As implemented, these groups are fused add-only (a teacher box no detector
+  confirms is kept, unlike the groups in replace mode). An added box gets a
+  general class ("Other Vehicle" -> auto-rickshaw, "Ground Animal" -> other
+  animal, "Wheeled Slow" -> handcart), and verification offers it its
+  group's fine classes (auto-rickshaw, cycle rickshaw, electric tempo,
+  handcart, bullock or donkey cart; cow, sheep, camel, elephant, kangaroo,
+  other animal) plus a few common movers. The confidence threshold (0.7)
+  is the one the pipeline uses for trucks and buses.
 
 ## History
 

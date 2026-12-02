@@ -5632,6 +5632,7 @@ def main() -> None:
                 ),
                 panoptic_max_side=proposal_settings.get("panoptic_max_side") or 1920,
                 panoptic_classes=proposal_settings.get("panoptic_classes"),
+                extra_groups=bool(proposal_settings.get("extra_groups", False)),
             )
             proposals_by_image = proposal_engine.process_images(image_paths)
 

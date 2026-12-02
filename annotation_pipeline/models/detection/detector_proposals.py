@@ -81,6 +81,36 @@ DEFAULT_PANOPTIC_CLASSES: dict[str, tuple[str, float]] = {
 # Panoptic label of a lamp head.
 LAMP_HEAD_LABEL = "Street Light"
 
+# Bicycles, animals and other vehicles (rickshaws, carts, ...): added with
+# detector_proposals.extra_groups. The pipeline otherwise takes no detector
+# boxes for them, so only the scene VLM finds them. Simulated on the
+# existing runs (2026-12-02, adding detector boxes no teacher box covers,
+# objects of at least 24 px), F1 on held-out Vistas went from 0.58 to 0.68
+# for bicycles, 0.23 to 0.61 for animals and 0.13 to 0.42 for other
+# vehicles, and on IDD from 0.56 to 0.64 for other vehicles. The threshold
+# is the one of the other panoptic vehicle classes. Fusion keeps teacher
+# boxes of these groups that no detector confirms (detector_fusion
+# ADD_ONLY_GROUPS), and verification picks the fine class of an added box
+# among its group's classes.
+EXTRA_YOLO_CLASSES: dict[str, tuple[str, float]] = {
+    "bicycle": ("bicycle", 0.7),
+    "cow": ("cow_on_road", 0.7),
+    "sheep": ("sheep_on_road", 0.7),
+    "elephant": ("elephant_on_road", 0.7),
+    "horse": ("wildlife_on_road", 0.7),
+    "dog": ("wildlife_on_road", 0.7),
+    "cat": ("wildlife_on_road", 0.7),
+    "bear": ("wildlife_on_road", 0.7),
+    "zebra": ("wildlife_on_road", 0.7),
+    "giraffe": ("wildlife_on_road", 0.7),
+}
+EXTRA_PANOPTIC_CLASSES: dict[str, tuple[str, float]] = {
+    "Bicycle": ("bicycle", 0.7),
+    "Ground Animal": ("wildlife_on_road", 0.7),
+    "Other Vehicle": ("auto_rickshaw", 0.7),
+    "Wheeled Slow": ("handcart", 0.7),
+}
+
 
 def proposal_output_dir(outputs_dir: Path) -> Path:
 
@@ -108,6 +138,7 @@ class DetectorProposalEngine:
         panoptic_max_side: int = 1920,
         panoptic_classes: dict | None = None,
         device: str | None = None,
+        extra_groups: bool = False,
     ) -> None:
 
         self.output_dir = Path(output_dir)
@@ -117,6 +148,10 @@ class DetectorProposalEngine:
         self.panoptic_model_id = panoptic_model_id
         self.panoptic_max_side = int(panoptic_max_side)
         self.panoptic_classes = _class_table(panoptic_classes, DEFAULT_PANOPTIC_CLASSES)
+        if extra_groups:
+            # Classes the config already sets keep their own entry.
+            self.yolo_classes = {**EXTRA_YOLO_CLASSES, **self.yolo_classes}
+            self.panoptic_classes = {**EXTRA_PANOPTIC_CLASSES, **self.panoptic_classes}
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
 
     # ------------------------------------------------------------------
