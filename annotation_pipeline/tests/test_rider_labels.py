@@ -35,3 +35,10 @@ def test_cyclist_on_a_motorcycle_is_still_corrected():
     dets = [det("cyclist", (100, 100, 150, 220)), det("motorcycle", (85, 150, 165, 250))]
     align_rider_labels({"f.png": dets}, {})
     assert dets[0]["class_name"] == "motorcyclist"
+
+
+def test_scooter_rider_with_a_high_handlebar_becomes_a_motorcyclist():
+    # The scooter's top is a quarter of the way down the person box.
+    dets = [det("pedestrian", (100, 100, 150, 220)), det("scooter", (90, 130, 160, 230))]
+    assert align_rider_labels({"f.png": dets}, {}) == 1
+    assert dets[0]["class_name"] == "motorcyclist"

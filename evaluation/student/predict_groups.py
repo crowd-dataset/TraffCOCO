@@ -8,6 +8,8 @@ evaluation/vistas/score_groups.py ({frame: [{group, bbox, score, cls}]}).
 
 Frames are rebuilt from the validation JPEGs at 1920 px width, as
 evaluation/vistas/prepare.py made them, so the boxes are in gt.json's
+coordinates. With ``--images DIR`` (e.g. the IDD evaluation frames) the
+frames in DIR are used as they are, so the boxes are in their gt.json's
 coordinates. Boxes are kept down to score 0.05; pick the threshold with a
 sweep, as for the zero-shot baselines.
 """
@@ -26,7 +28,8 @@ MAX_W = 1920
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--weights", required=True)
-    parser.add_argument("--vistas", required=True)
+    parser.add_argument("--vistas", help="Vistas root: run on its validation images")
+    parser.add_argument("--images", type=Path, help="or a folder of evaluation frames (e.g. IDD), used as they are")
     parser.add_argument("--out", required=True)
     parser.add_argument("--frames", help="file listing the frame stems to run (default: all)")
     parser.add_argument("--imgsz", type=int, default=1280)
@@ -36,14 +39,17 @@ def main() -> None:
 
     model = YOLO(args.weights)
     names = model.names
-    images = sorted((Path(args.vistas).expanduser() / "validation/images").glob("*.jpg"))
+    if args.images:
+        images = sorted(q for q in args.images.iterdir() if q.suffix.lower() in (".jpg", ".png"))
+    else:
+        images = sorted((Path(args.vistas).expanduser() / "validation/images").glob("*.jpg"))
     if args.frames:
         keep = set(Path(args.frames).read_text().split())
         images = [p for p in images if p.stem in keep]
     out = {}
     for k, path in enumerate(images):
         im = Image.open(path).convert("RGB")
-        s = min(1.0, MAX_W / im.width)
+        s = 1.0 if args.images else min(1.0, MAX_W / im.width)
         if s < 1:
             im = im.resize((round(im.width * s), round(im.height * s)), Image.LANCZOS)
         res = model.predict(im, conf=0.05, imgsz=args.imgsz, verbose=False)[0]

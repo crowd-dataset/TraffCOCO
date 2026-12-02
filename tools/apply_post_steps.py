@@ -8,6 +8,14 @@ up to date without running the pipeline again.
   python tools/apply_post_steps.py --instances run/outputs/COCO_FORMAT/annotations/instances_final.json \
       --images run/random_frames --out instances_final_post.json
 
+With ``--light-state [CHECKPOINT]`` the lit lamp of upright vehicle lights
+is also read by the lamp-state classifier (pipeline/light_state.py).
+
+With ``--occupants URL`` (a served scene VLM, e.g. http://127.0.0.1:8011/v1)
+pedestrian boxes inside a vehicle box are also asked whether they are
+vehicle occupants and dropped when both option orders say so
+(pipeline/occupants.py).
+
 Frames are looked up by file name in ``--images``; with ``--vistas DIR``
 a missing frame is rebuilt from the Vistas validation JPEG the way
 evaluation/vistas/prepare.py made it (1920 px wide, Lanczos).
@@ -28,6 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from annotation_pipeline.pipeline.conflict_check import align_rider_labels  # noqa: E402
+from annotation_pipeline.pipeline.light_state import assign_light_states  # noqa: E402
 from annotation_pipeline.pipeline.signal_type import assign_signal_types  # noqa: E402
 
 
@@ -37,6 +46,10 @@ def main() -> None:
     parser.add_argument("--images", type=Path)
     parser.add_argument("--vistas", type=Path, help="Vistas root, to rebuild frames that are not in --images")
     parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--light-state", nargs="?", const="default", metavar="CHECKPOINT",
+                        help="also read the lit lamp of upright vehicle lights (pipeline/light_state.py)")
+    parser.add_argument("--occupants", metavar="URL", help="served VLM for the occupant question")
+    parser.add_argument("--vlm", default="Qwen/Qwen3-VL-8B-Instruct", help="model name on that server")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
 
@@ -67,7 +80,22 @@ def main() -> None:
             paths.append(path)
         class_ids = dict(by_name)
         signal = assign_signal_types(paths, dets, class_ids, checkpoint=args.checkpoint)
-    riders = align_rider_labels(dets, class_ids)
+        lamps = None
+        if args.light_state:
+            lamps = assign_light_states(paths, dets, class_ids,
+                                        checkpoint=None if args.light_state == "default" else args.light_state)
+        riders = align_rider_labels(dets, class_ids)
+        occupants = None
+        if args.occupants:
+            from annotation_pipeline.models.vlm.vllm_client import VllmVL
+            from annotation_pipeline.pipeline.occupants import drop_vehicle_occupants
+
+            model = VllmVL(args.vlm, url=args.occupants)
+            model.load()
+            model.max_new_tokens = 8
+            occupants = drop_vehicle_occupants(model, paths, dets)
+    kept = {id(d["_ann"]) for ds in dets.values() for d in ds}
+    out["annotations"] = [a for a in out["annotations"] if id(a) in kept]
 
     next_id = max(names) + 1
     for ds in dets.values():
@@ -78,11 +106,11 @@ def main() -> None:
                 out["categories"].append({"id": next_id, "name": label.replace("_", " "), "supercategory": ""})
                 next_id += 1
             a["category_id"] = by_name[label]
-            for key in ("signal_type", "alternative_labels", "rider_of"):
+            for key in ("signal_type", "light_state", "alternative_labels", "rider_of"):
                 if key in d:
                     a[key] = d[key]
     args.out.write_text(json.dumps(out), encoding="utf-8")
-    print(f"signal type {signal}, riders {riders} -> {args.out}")
+    print(f"signal type {signal}, light state {lamps}, riders {riders}, occupants {occupants} -> {args.out}")
 
 
 if __name__ == "__main__":

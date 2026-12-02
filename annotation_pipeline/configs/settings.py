@@ -196,6 +196,10 @@ class ModelsConfig:
     # means annotation_pipeline/models/signal_type/signal_type.pt.
     signal_type_checkpoint: str = ""
 
+    # Lamp-state classifier checkpoint (light_state.checkpoint); empty
+    # means annotation_pipeline/models/light_state/light_state.pt.
+    light_state_checkpoint: str = ""
+
 # ============================================================================
 # Logging
 # ============================================================================
@@ -297,6 +301,8 @@ class PipelineParams:
     run_conflict_check: bool = True
     run_detector_proposals: bool = False
     run_signal_type: bool = True
+    run_light_state: bool = True
+    run_occupant_check: bool = True
 
 # ============================================================================
 # Pipeline Configuration
@@ -566,6 +572,7 @@ def load_config(
         detector_proposals=dict(raw.get("detector_proposals", {})),
         vllm_url=raw["scene_understanding"].get("vllm_url", "http://127.0.0.1:8011/v1"),
         signal_type_checkpoint=raw.get("signal_type", {}).get("checkpoint", ""),
+        light_state_checkpoint=raw.get("light_state", {}).get("checkpoint", ""),
     )
 
     # ----------------------------------------------------------------------
@@ -607,6 +614,8 @@ def load_config(
         run_surface_segmentation=raw.get("run_surface_segmentation", False),
         run_conflict_check=raw.get("run_conflict_check", True),
         run_signal_type=raw.get("run_signal_type", True),
+        run_light_state=raw.get("run_light_state", True),
+        run_occupant_check=raw.get("run_occupant_check", True),
         run_detector_proposals=bool(
             raw.get("detector_proposals", {}).get("enabled", False)
         ),

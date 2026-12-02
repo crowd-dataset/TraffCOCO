@@ -98,6 +98,7 @@ from __future__ import annotations
 import json
 import re
 import string
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -110,6 +111,9 @@ from custom_logger import CustomLogger
 logger = CustomLogger(__name__)
 
 CONFLICT_IOU = 0.5
+# Questions in flight at once for a served VLM (vLLM): the 2,700 per-box
+# questions of 100 frames took about an hour one at a time (2026-11-29).
+PARALLEL_QUESTIONS = 16
 # A detector box at least this confident is not dropped on a "not seen"
 # answer (0.5 and 0.7 gave the same held-out F1; 0.7 kept more precision).
 DETECTOR_KEEP_CONFIDENCE = 0.7
@@ -1082,28 +1086,46 @@ def run_conflict_check(
             raw: dict[int, list[str | None]] = {}
 
             with Image.open(image_path) as image:
-                for i, conflict in conflicts.items():
-                    crop_path = make_crop(
+                crops = {
+                    i: make_crop(
                         image,
                         _box(detections[i]),
                         out_dir / "crops" / f"{image_path.stem}_box{i}.png",
                         conflict.get("min_window", 0),
                     )
-                    try:
-                        answers[i], raw[i] = _consistent_answer(
-                            model,
-                            crop_path,
-                            conflict["candidates"],
-                            conflict.get("kind"),
-                            conflict.get("extra"),
-                        )
-                    except Exception as exc:
-                        logger.warning(
-                            "Conflict check failed for a box in '{}': {}",
-                            image_path.name,
-                            exc,
-                        )
-                        answers[i] = None
+                    for i, conflict in conflicts.items()
+                }
+
+            def ask(i: int) -> tuple[str | None, list[str | None]]:
+                conflict = conflicts[i]
+                try:
+                    return _consistent_answer(
+                        model,
+                        crops[i],
+                        conflict["candidates"],
+                        conflict.get("kind"),
+                        conflict.get("extra"),
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Conflict check failed for a box in '{}': {}",
+                        image_path.name,
+                        exc,
+                    )
+                    return None, []
+
+            # A served model (vLLM) answers many questions side by side;
+            # the in-process HF backends are asked one at a time.
+            workers = PARALLEL_QUESTIONS if getattr(model, "parallel_requests", False) else 1
+            if workers > 1:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    results = dict(zip(conflicts, pool.map(ask, conflicts)))
+            else:
+                results = {i: ask(i) for i in conflicts}
+            for i, (answer, replies) in results.items():
+                answers[i] = answer
+                if replies:
+                    raw[i] = replies
 
             kept = decide(detections, conflicts, answers, class_ids, class_groups)
             for i, replies in raw.items():
@@ -1173,15 +1195,17 @@ RIDER_FOR_VEHICLE = {
     "bicycle": "cyclist",
 }
 RIDER_OVERLAP = 0.4
-# A "pedestrian" box on a two-wheeler is its rider. On 1,540 Mapillary
-# Vistas validation images (2026-11-28) about 200 riders were boxed as
-# pedestrians; this rule (at least 15% of the person box over the
-# vehicle, at least 30% of the vehicle under the person, and the vehicle's
-# top below the upper third of the person) caught 61 of the 160 that had
-# a matching Vistas box and wrongly flagged 12 of 2,359 pedestrians. The
-# missed riders mostly have no vehicle box.
+# A "pedestrian" box on a two-wheeler is its rider: at least 15% of the
+# person box over the vehicle, at least 20% of the vehicle under the
+# person, and the vehicle's top more than a fifth of the way down the
+# person box. Fitted on 1,540 Mapillary Vistas validation images: of 201
+# pedestrian boxes on Vistas riders it catches 101 and it flags 23 of
+# 2,915 real pedestrians (2026-11-29; the first version, with 30% and a
+# third, caught 80 and flagged 17 and missed most scooter riders, whose
+# handlebar is high). The missed riders mostly have no vehicle box.
 PEDESTRIAN_ON_VEHICLE = 0.15
-VEHICLE_UNDER_PEDESTRIAN = 0.3
+VEHICLE_UNDER_PEDESTRIAN = 0.2
+VEHICLE_TOP_BELOW = 0.2
 
 
 def align_rider_labels(
@@ -1229,7 +1253,7 @@ def align_rider_labels(
                     on = (
                         width * height >= PEDESTRIAN_ON_VEHICLE * person_area
                         and width * height >= VEHICLE_UNDER_PEDESTRIAN * vehicle_area
-                        and vehicle[1] > rider[1] + 0.3 * (rider[3] - rider[1])
+                        and vehicle[1] > rider[1] + VEHICLE_TOP_BELOW * (rider[3] - rider[1])
                     )
                     if on and overlap > best_overlap:
                         best, best_overlap = j, overlap

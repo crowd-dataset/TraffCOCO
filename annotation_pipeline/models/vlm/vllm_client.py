@@ -67,6 +67,8 @@ class VllmVL:
         self.timeout = timeout
         self.loaded = False
         self.stopped = 0
+        # Callers may send several requests at once (conflict check).
+        self.parallel_requests = True
 
     def load(self) -> None:
         with urllib.request.urlopen(f"{self.url}/models", timeout=30) as r:
