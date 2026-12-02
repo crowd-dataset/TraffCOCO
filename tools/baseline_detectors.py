@@ -1,10 +1,10 @@
 """
 Zero-shot open-vocabulary baselines on the evaluation images.
 
-Runs Grounding DINO, OWLv2 or YOLO-World with one text prompt per
+Runs Grounding DINO, OWLv2 or YOLO-World with a few text prompts per
 evaluation group and writes every box with its score, in the group format
-that eval/score_groups.py reads ({frame: [{group, bbox, score, cls}]}).
-tools/sweep_baseline.py then picks the score threshold.
+that evaluation/vistas/score_groups.py reads ({frame: [{group, bbox, score,
+cls}]}). evaluation/score_sweep.py --sweep then picks the score threshold.
 
   python tools/baseline_detectors.py --model gdino --images DIR --out gdino.json
   python tools/baseline_detectors.py --model owlv2 --images DIR --out owlv2.json --frames frames.txt
@@ -19,35 +19,40 @@ from pathlib import Path
 
 from PIL import Image
 
-# Evaluation group -> text prompt. Groups are those of the Vistas evaluation
-# (eval/groups.py); prompts are plain names an open-vocabulary detector knows.
+# Evaluation group (evaluation/vistas/groups.py) -> text prompts (several per group, so that each group is
+# found under its common names: IDD riders are mostly on motorcycles, and its
+# three-wheelers are "auto rickshaws"). Boxes of one group found by several
+# prompts are merged by NMS.
 PROMPTS = {
-    "car": "car",
-    "truck": "truck",
-    "bus": "bus",
-    "motorcycle": "motorcycle",
-    "bicycle": "bicycle",
-    "person": "pedestrian",
-    "rider": "cyclist",
-    "traffic_light": "traffic light",
-    "ped_bike_signal": "pedestrian traffic signal",
-    "traffic_sign": "traffic sign",
-    "commercial_sign": "billboard",
-    "streetlight": "street lamp",
-    "crosswalk": "zebra crossing",
-    "stop_line": "stop line",
-    "arrow": "road arrow marking",
-    "manhole": "manhole cover",
-    "traffic_cone": "traffic cone",
-    "temp_barrier": "construction barrier",
-    "camera": "surveillance camera",
-    "parking_meter": "parking meter",
-    "animal": "animal",
-    "tram": "tram",
-    "other_vehicle": "rickshaw",
-    "give_way": "give way road marking",
+    "car": ["car", "taxi", "jeep"],
+    "truck": ["truck", "lorry"],
+    "bus": ["bus", "minibus"],
+    "motorcycle": ["motorcycle", "scooter"],
+    "bicycle": ["bicycle"],
+    "person": ["pedestrian", "person walking"],
+    "rider": ["motorcyclist", "cyclist", "person riding a motorcycle"],
+    "traffic_light": ["traffic light"],
+    "ped_bike_signal": ["pedestrian traffic signal"],
+    "traffic_sign": ["traffic sign", "road sign"],
+    "commercial_sign": ["billboard", "shop sign"],
+    "streetlight": ["street lamp"],
+    "crosswalk": ["zebra crossing"],
+    "stop_line": ["stop line"],
+    "arrow": ["road arrow marking"],
+    "manhole": ["manhole cover"],
+    "traffic_cone": ["traffic cone"],
+    "temp_barrier": ["construction barrier"],
+    "camera": ["surveillance camera"],
+    "parking_meter": ["parking meter"],
+    "animal": ["animal", "cow", "dog"],
+    "tram": ["tram", "train"],
+    "other_vehicle": ["auto rickshaw", "tuk-tuk", "cart"],
+    "give_way": ["give way road marking"],
 }
 GROUPS = list(PROMPTS)
+TEXTS = [t for g in GROUPS for t in PROMPTS[g]]
+GROUP_OF = {t: g for g in GROUPS for t in PROMPTS[g]}
+NMS_IOU = 0.7
 # Boxes are written in the coordinates of the evaluation frames, which are
 # the Vistas images resized to this width (as gt.json is).
 FRAME_W = 1920
@@ -59,6 +64,23 @@ def _frames(args) -> list[Path]:
         keep = set(Path(args.frames).read_text().split())
         images = [p for p in images if p.stem in keep]
     return images
+
+
+def _iou(a, b):
+    iw = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+    ih = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    i = iw * ih
+    return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i + 1e-9)
+
+
+def _nms(boxes: list[dict]) -> list[dict]:
+    """Per group, drop a box that overlaps a higher-scoring one by NMS_IOU or more."""
+
+    kept: list[dict] = []
+    for b in sorted(boxes, key=lambda b: -b["score"]):
+        if not any(k["group"] == b["group"] and _iou(k["bbox"], b["bbox"]) >= NMS_IOU for k in kept):
+            kept.append(b)
+    return kept
 
 
 def _frame(path: Path) -> Image.Image:
@@ -82,8 +104,9 @@ def run_hf(args, images) -> dict:
     processor = AutoProcessor.from_pretrained(model_id)
     model = AutoModelForZeroShotObjectDetection.from_pretrained(model_id).to("cuda").eval()
     out = {}
-    # Grounding DINO reads at most 256 text tokens: ask in chunks of groups.
-    chunks = [GROUPS[i:i + 8] for i in range(0, len(GROUPS), 8)] if args.model == "gdino" else [GROUPS]
+    # Grounding DINO blends similar prompts asked together ("motorcycle" boxes
+    # come back as "person riding a motorcycle"), so it is asked one group at a time.
+    chunks = [PROMPTS[g] for g in GROUPS]
     for k, path in enumerate(images):
         image = _frame(path)
         if max(image.size) > args.max_side:
@@ -92,31 +115,31 @@ def run_hf(args, images) -> dict:
         else:
             s, small = 1.0, image
         boxes = []
-        for groups in chunks:
-            texts = [PROMPTS[g] for g in groups]
-            if args.model == "gdino":
-                inputs = processor(images=small, text=". ".join(texts) + ".", return_tensors="pt").to("cuda")
-            else:
-                inputs = processor(images=small, text=[texts], return_tensors="pt").to("cuda")
+        if args.model == "gdino":
+            # one image, one group per batch item (8 groups per forward pass)
+            for b in range(0, len(chunks), 8):
+                part = chunks[b:b + 8]
+                inputs = processor(images=[small] * len(part), text=[". ".join(t) + "." for t in part],
+                                   padding=True, return_tensors="pt").to("cuda")
+                with torch.no_grad():
+                    outputs = model(**inputs)
+                size = torch.tensor([[small.height, small.width]] * len(part), device="cuda")
+                results = processor.post_process_grounded_object_detection(
+                    outputs, inputs.input_ids, threshold=0.05, text_threshold=0.05, target_sizes=size)
+                for texts, res in zip(part, results):
+                    g = GROUP_OF[texts[0]]
+                    for box, score in zip(res["boxes"].tolist(), res["scores"].tolist()):
+                        boxes.append({"group": g, "bbox": [v / s for v in box], "score": round(score, 4), "cls": g})
+        else:
+            inputs = processor(images=small, text=[TEXTS], return_tensors="pt").to("cuda")
             with torch.no_grad():
                 outputs = model(**inputs)
             size = torch.tensor([[small.height, small.width]], device="cuda")
-            if args.model == "gdino":
-                res = processor.post_process_grounded_object_detection(
-                    outputs, inputs.input_ids, threshold=0.05, text_threshold=0.05, target_sizes=size)[0]
-                labels = res.get("text_labels", res.get("labels"))
-                for box, score, label in zip(res["boxes"].tolist(), res["scores"].tolist(), labels):
-                    g = next((gg for gg in groups if PROMPTS[gg] == str(label).strip()), None)
-                    if g is None:
-                        g = next((gg for gg in groups if PROMPTS[gg] in str(label)), None)
-                    if g:
-                        boxes.append({"group": g, "bbox": [v / s for v in box], "score": round(score, 4), "cls": g})
-            else:
-                res = processor.post_process_object_detection(outputs, threshold=0.05, target_sizes=size)[0]
-                for box, score, label in zip(res["boxes"].tolist(), res["scores"].tolist(), res["labels"].tolist()):
-                    g = groups[int(label)]
-                    boxes.append({"group": g, "bbox": [v / s for v in box], "score": round(score, 4), "cls": g})
-        out[path.stem] = boxes
+            res = processor.post_process_object_detection(outputs, threshold=0.05, target_sizes=size)[0]
+            for box, score, label in zip(res["boxes"].tolist(), res["scores"].tolist(), res["labels"].tolist()):
+                g = GROUP_OF[TEXTS[int(label)]]
+                boxes.append({"group": g, "bbox": [v / s for v in box], "score": round(score, 4), "cls": g})
+        out[path.stem] = _nms(boxes)
         if k % 100 == 0:
             print(k, len(images), flush=True)
     return out
@@ -126,14 +149,14 @@ def run_yoloworld(args, images) -> dict:
     from ultralytics import YOLOWorld
 
     model = YOLOWorld("yolov8x-worldv2.pt")
-    model.set_classes([PROMPTS[g] for g in GROUPS])
+    model.set_classes(TEXTS)
     out = {}
     for k, path in enumerate(images):
         res = model.predict(_frame(path), conf=0.05, imgsz=args.max_side, verbose=False)[0]
-        out[path.stem] = [
-            {"group": GROUPS[int(c)], "bbox": b, "score": round(float(sc), 4), "cls": GROUPS[int(c)]}
+        out[path.stem] = _nms([
+            {"group": GROUP_OF[TEXTS[int(c)]], "bbox": b, "score": round(float(sc), 4), "cls": TEXTS[int(c)]}
             for b, sc, c in zip(res.boxes.xyxy.tolist(), res.boxes.conf.tolist(), res.boxes.cls.tolist())
-        ]
+        ])
         if k % 100 == 0:
             print(k, len(images), flush=True)
     return out

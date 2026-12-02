@@ -253,6 +253,7 @@ annotation_pipeline/outputs/
 
 #tests
 tests/
+!annotation_pipeline/tests/
 grounding_first/
 traffic_ontology_test.json
 dataset/

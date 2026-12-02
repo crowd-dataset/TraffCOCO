@@ -112,7 +112,10 @@ from annotation_pipeline.models.detection.detector_proposals import (
 from annotation_pipeline.pipeline.detector_fusion import fuse_proposals
 from annotation_pipeline.models.ontology.ontology_v3 import load_ontology_v3
 from annotation_pipeline.pipeline.frame_location import FrameLocations
+from annotation_pipeline.pipeline.occupants import drop_vehicle_occupants, occupant_candidates
+from annotation_pipeline.pipeline.light_state import assign_light_states
 from annotation_pipeline.pipeline.signal_type import assign_signal_types
+from annotation_pipeline.pipeline.two_wheeler import assign_two_wheeler_types
 from annotation_pipeline.models.segmentation.surface_segmenter import (
     SurfaceSegmenter,
     export_surface_coco,
@@ -3846,6 +3849,34 @@ def _run_conflict_check_safely(config, image_paths, detections_by_image) -> None
         except Exception as exc:
             logger.error("Signal type check failed, signal heads left unchanged: {}", exc)
 
+    # Which lamp of an upright vehicle light is lit: the lamp-state
+    # classifier, since the VLM often calls a blown-out red lamp yellow.
+    if getattr(config.pipeline, "run_light_state", True):
+        try:
+            counts = assign_light_states(
+                image_paths,
+                detections_by_image,
+                class_ids={entry["class_name"]: entry.get("class_id") for entry in entries},
+                checkpoint=getattr(config.models, "light_state_checkpoint", None) or None,
+            )
+            logger.info("Light state: {}", counts)
+        except Exception as exc:
+            logger.error("Light state check failed, lamp states left unchanged: {}", exc)
+
+    # Motorcycle or scooter: the two-wheeler classifier, since the VLM calls
+    # most scooters motorcycles. Before the rider rule, so riders follow it.
+    if getattr(config.pipeline, "run_two_wheeler", True):
+        try:
+            counts = assign_two_wheeler_types(
+                image_paths,
+                detections_by_image,
+                class_ids={entry["class_name"]: entry.get("class_id") for entry in entries},
+                checkpoint=getattr(config.models, "two_wheeler_checkpoint", None) or None,
+            )
+            logger.info("Two-wheeler type: {}", counts)
+        except Exception as exc:
+            logger.error("Two-wheeler check failed, two-wheelers left unchanged: {}", exc)
+
     # A rider's class follows the (checked) vehicle they ride.
     align_rider_labels(
         detections_by_image,
@@ -3853,6 +3884,39 @@ def _run_conflict_check_safely(config, image_paths, detections_by_image) -> None
             entry["class_name"]: entry.get("class_id") for entry in entries
         },
     )
+
+    # Drivers and passengers seen through a vehicle's window are not
+    # pedestrians: one more both-order question for pedestrian boxes that
+    # lie inside a vehicle box (pipeline/occupants.py).
+    if getattr(config.pipeline, "run_occupant_check", True):
+        _drop_occupants(config, image_paths, detections_by_image)
+
+
+def _drop_occupants(config, image_paths, detections_by_image) -> None:
+    """Run occupants.drop_vehicle_occupants; a failure is logged and changes nothing."""
+
+    if not any(occupant_candidates(detections_by_image.get(p.name) or []) for p in image_paths):
+        return
+    from annotation_pipeline.models.vlm.model_loader import create_scene_model
+
+    model = None
+    try:
+        model = create_scene_model(config)
+        model.load()
+        model.max_new_tokens = 8
+        counts = drop_vehicle_occupants(
+            model, image_paths, detections_by_image,
+            crop_dir=Path(config.paths.outputs) / "conflict_check" / "occupant_crops",
+        )
+        logger.info("Occupant check: {}", counts)
+    except Exception as exc:
+        logger.error("Occupant check failed, pedestrian boxes left unchanged: {}", exc)
+    finally:
+        if model is not None:
+            try:
+                model.unload()
+            except Exception:
+                pass
 
 
 def _conflict_check(config, image_paths, detections_by_image, entries) -> None:
@@ -6504,9 +6568,10 @@ def main() -> None:
                     "version": "1.0",
                     "year": 2026,
                     "pipeline": (
-                        "Scene Understanding -> Ontology -> "
-                        "Locate Anything -> Annotation/Postprocessing -> "
-                        "Semantic Verification -> YOLOPv2 Fusion -> SAM 2"
+                        "Scene VLM -> Ontology -> Locate Anything -> "
+                        "Detector fusion (YOLO11x, Mask2Former) -> "
+                        "Two-order verification -> Signal type, lamp state, "
+                        "riders, occupants -> SAM 2"
                     ),
                 },
                 "licenses": [],
