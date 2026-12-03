@@ -104,7 +104,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
-from annotation_pipeline.pipeline.detector_fusion import fusion_group
+from annotation_pipeline.pipeline.detector_fusion import extra_fusion_group, fusion_group
 from annotation_pipeline.pipeline.shape_check import UPRIGHT_CLASSES
 from custom_logger import CustomLogger
 
@@ -346,6 +346,43 @@ def _is_mover(label: str, class_groups: dict[str, str]) -> bool:
     return class_groups.get(label) in MOVER_GROUPS
 
 
+# Options for a detector box of another vehicle or an animal: the common
+# classes of its group, then a few common movers it may really be (about a
+# dozen options in all, like the vehicle question).
+OTHER_VEHICLE_OPTIONS = (
+    "auto_rickshaw", "cycle_rickshaw", "electric_tempo", "handcart", "bullock_cart", "donkey_cart",
+)
+ANIMAL_OPTIONS = (
+    "cow_on_road", "sheep_on_road", "camel_on_road", "elephant_on_road", "kangaroo_on_road",
+    "wildlife_on_road",
+)
+EXTRA_GROUP_MOVERS = ("car", "truck", "motorcycle", "bicycle", "pedestrian")
+# Animal classes are offered only by this path, so their wording changes no
+# other question (vehicle classes keep their plain names, which other
+# questions already use).
+OPTION_TEXT.update({
+    "cow_on_road": "cow, ox or buffalo",
+    "sheep_on_road": "sheep or goat",
+    "camel_on_road": "camel",
+    "elephant_on_road": "elephant",
+    "kangaroo_on_road": "kangaroo",
+    "wildlife_on_road": "another animal (dog, horse, deer, ...)",
+})
+
+
+def _extra_siblings(label: str, super_category: str | None) -> list[str]:
+    """Options offered for a detector box of another vehicle or an animal (empty for others)."""
+
+    group = extra_fusion_group(label, super_category)
+    if group == "other_vehicle":
+        own = OTHER_VEHICLE_OPTIONS
+    elif group == "animal":
+        own = ANIMAL_OPTIONS
+    else:
+        return []
+    return [c for c in own + EXTRA_GROUP_MOVERS if c != label]
+
+
 def find_conflicts(
     detections: list[dict[str, Any]],
     class_groups: dict[str, str] | None = None,
@@ -465,22 +502,29 @@ def find_conflicts(
         }
 
     # Every other vehicle and road-user box: its class, or no single mover.
+    # A detector box of another vehicle or an animal (detector_proposals.
+    # extra_groups) was given a general class ("auto_rickshaw" for any
+    # Vistas "Other Vehicle", "wildlife_on_road" for any animal), so its
+    # group's own classes are offered too.
     for i, detection in enumerate(detections):
         group = class_groups.get(labels[i])
+        siblings = _extra_siblings(labels[i], group) if detection.get("detector") else []
         if (
             i in conflicts
             or "conflict_check" in detection
             or boxes[i] is None
-            or group not in MOVER_OPTIONS
+            or (group not in MOVER_OPTIONS and not siblings)
             or labels[i] in RIDER_CLASSES
         ):
             continue
+        options = siblings or list(MOVER_OPTIONS[group])
+        candidates = [labels[i]]
+        for c in options:
+            if c not in candidates and known(c):
+                candidates.append(c)
         conflicts[i] = {
             "kind": "mover_verify",
-            "candidates": [labels[i]] + [
-                c for c in MOVER_OPTIONS[group]
-                if c != labels[i] and known(c)
-            ],
+            "candidates": candidates,
             "extra": [SEVERAL_OBJECTS, NOT_A_MOVER],
             "partners": {},
         }
@@ -938,9 +982,11 @@ def decide(
             return False
         if class_groups.get(answer) == class_groups.get(labels[i]) == "traffic_signal":
             return False  # a detector "traffic light" may be a pedestrian signal
-        return fusion_group(answer, class_groups.get(answer)) != fusion_group(
-            labels[i], class_groups.get(labels[i])
-        )
+
+        def group(name: str) -> str | None:
+            return fusion_group(name, class_groups.get(name)) or extra_fusion_group(name, class_groups.get(name))
+
+        return group(answer) != group(labels[i])
 
     def detector_sure(i: int) -> bool:
 

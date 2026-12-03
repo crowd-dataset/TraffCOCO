@@ -5600,7 +5600,7 @@ def main() -> None:
     # DETECTOR PROPOSALS
     # ==============================================================
 
-    # YOLO11x and a Mapillary Vistas panoptic model box cars, people,
+    # YOLO26x and a Mapillary Vistas panoptic model box cars, people,
     # lights, signs, trucks, buses, billboards and crossings far more
     # completely than LocateAnything (see detector_proposals.py and
     # detector_fusion.py). Their boxes join the annotation results here,
@@ -5623,7 +5623,7 @@ def main() -> None:
         try:
             proposal_engine = DetectorProposalEngine(
                 output_dir=proposal_output_dir(config.paths.outputs),
-                yolo_weights=proposal_settings.get("yolo_weights") or "yolo11x.pt",
+                yolo_weights=proposal_settings.get("yolo_weights") or "yolo26x.pt",
                 yolo_image_size=proposal_settings.get("yolo_image_size") or 1920,
                 yolo_classes=proposal_settings.get("yolo_classes"),
                 panoptic_model_id=(
@@ -5632,6 +5632,7 @@ def main() -> None:
                 ),
                 panoptic_max_side=proposal_settings.get("panoptic_max_side") or 1920,
                 panoptic_classes=proposal_settings.get("panoptic_classes"),
+                extra_groups=bool(proposal_settings.get("extra_groups", False)),
             )
             proposals_by_image = proposal_engine.process_images(image_paths)
 
@@ -6569,7 +6570,7 @@ def main() -> None:
                     "year": 2026,
                     "pipeline": (
                         "Scene VLM -> Ontology -> Locate Anything -> "
-                        "Detector fusion (YOLO11x, Mask2Former) -> "
+                        "Detector fusion (YOLO26x, Mask2Former) -> "
                         "Two-order verification -> Signal type, lamp state, "
                         "riders, occupants -> SAM 2"
                     ),

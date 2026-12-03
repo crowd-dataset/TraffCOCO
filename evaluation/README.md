@@ -92,6 +92,18 @@ python evaluation/compare_figure.py gt.json frames ours.json both.json@0.6 --ran
     --pool evaluation/vistas/heldout_frames.txt --out compare.jpg
 ```
 
+Where the boxes come from (detector proposals or the VLM path), and how the
+VLM's answers hold up when the image or prompt changes:
+
+```bash
+python evaluation/provenance.py gt.json ours.json yolo.json m2f.json --frames evaluation/vistas/heldout_frames.txt
+python evaluation/verifier_replay.py --runs RUN [RUN ...] --gt gt.json --per-kind 400 \
+    --change none|swap_red_green|grey|mirror_box|blur_box|country=NAME --out answers.json
+python evaluation/verifier_replay.py --runs RUN --gt gt.json --backend qwen_drive --model-dir Qwen-Drive-1.0-4B \
+    --out answers_drive.json
+python evaluation/text_probe.py --gtsrb ~/datasets/gtsrb --out text.json
+```
+
 The README figures are drawn from `figures/results.json`, which holds the numbers these
 commands printed (`tools/make_result_figures.py`).
 
@@ -105,3 +117,5 @@ commands printed (`tools/make_result_figures.py`).
 | `fgvd/` | FGVD ground truth and the vehicle-type check |
 | `student/` | teacher- vs human-label detector experiment; see [student/README.md](student/README.md) |
 | `score_sweep.py`, `bootstrap_ci.py`, `compare_figure.py` | scoring with threshold sweeps, bootstrap intervals, comparison figures |
+| `provenance.py` | which right and wrong boxes come from the detector proposals and which from the VLM path |
+| `verifier_replay.py`, `text_probe.py` | the verification questions asked again with another VLM or a changed image or prompt; speed-limit signs with the number redrawn (GTSRB) |

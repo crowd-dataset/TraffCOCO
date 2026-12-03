@@ -35,8 +35,10 @@ on all Vistas validation images; together they move about 300 boxes.
 | OWLv2-B | open vocabulary | 0.394 | 54.3 / 56.7 / 0.555 | 0.480 | 64.0 / 52.6 / 0.577 |
 | YOLO-World-X | open vocabulary | 0.487 | 69.0 / 58.4 / 0.633 | 0.452 | 50.7 / 55.0 / 0.528 |
 | YOLO11x | COCO | 0.414 | 80.2 / 46.5 / 0.589 | 0.462 | 58.0 / 48.9 / 0.531 |
+| YOLO26x | COCO | 0.424 | 78.7 / 47.4 / 0.592 | 0.477 | 59.2 / 50.2 / 0.544 |
 | Mask2Former Swin-L | Vistas | 0.529 | 73.2 / 68.2 / 0.706 | 0.541 | 71.5 / 58.4 / 0.643 |
 | YOLO11x + Mask2Former (per-group NMS) | COCO, Vistas | 0.552 | 71.6 / 73.9 / 0.727 | 0.545 | 69.4 / 59.7 / 0.642 |
+| YOLO26x + Mask2Former (per-group NMS) | COCO, Vistas | 0.555 | 71.5 / 74.0 / 0.727 | 0.546 | 69.9 / 59.3 / 0.641 |
 | **TraffCOCO, full export** | – | **0.556** | **81.1 / 69.2 / 0.747** | **0.594** | **77.3 / 63.3 / 0.696** |
 | TraffCOCO, high precision | – | 0.471 | 90.0 / 56.4 / 0.693 | 0.510 | 85.8 / 46.8 / 0.605 |
 
@@ -45,7 +47,26 @@ The zero-shot detectors are prompted with a few plain names per group
 the pipeline takes proposals from, run alone over every class they know
 (`tools/supervised_baselines.py`). At the threshold where the merged
 detectors reach the pipeline's recall, their precision is 75.6% on Vistas
-(pipeline 81.1%) and 64.1% on IDD (pipeline 77.3%).
+(pipeline 81.1%) and 64.1% on IDD (pipeline 77.3%). The pipeline results
+above were made with YOLO11x. Since 2026-12-02 the pipeline uses YOLO26x,
+the newest Ultralytics detector: alone it is slightly ahead of YOLO11x,
+merged with Mask2Former the two are the same, and the pipeline's proposals
+built with it score F1 0.730 on held-out Vistas (YOLO11x 0.731) and 0.619
+on IDD (0.611). The full pipeline has not been run again with it yet.
+
+**Where the boxes come from** (`evaluation/provenance.py`, objects >= 24 px).
+The detector proposals alone (as the reported runs made them) already reach
+most of the pipeline's boxes; what fusion and verification add is larger
+where the detectors are outside their training data:
+
+| | Vistas held-out | IDD |
+|---|---|---|
+| Detector proposals alone, P / R / F1 | 79.6 / 67.5 / 0.731 | 62.8 / 59.5 / 0.611 |
+| Pipeline, P / R / F1 | 81.1 / 69.2 / 0.747 | 77.3 / 63.3 / 0.696 |
+| Wrong proposals removed by fusion and verification | 25% | 61% |
+| Right proposals removed | 3.3% | 5.5% |
+| Right pipeline boxes that no proposal has (VLM path) | 5.6% | 11.2% |
+| Labelled objects that neither finds | 28% | 33% |
 
 [![precision and recall](../figures/precision_recall.png)](https://htmlpreview.github.io/?https://github.com/crowd-dataset/TraffCOCO/blob/main/figures/precision_recall.html)
 
@@ -172,6 +193,66 @@ gives 80.6%, with 83% of the 1,775 changes right.
 | Traffic light (537) | 68.0 | 68.3 | 68.9 | 69.6 | 76.0 |
 | **All (5,392)** | **77.2** | **77.1** | **77.1** | **77.4** | **80.6** |
 
+### Does the VLM look at the object? (robustness tests, 2026-12-02)
+
+A reviewer may ask whether the scene VLM reads the pixels or answers from
+what a street usually holds. `evaluation/verifier_replay.py` asks the logged
+verification questions of the held-out runs again (same crop, options, both
+orders and decision rule as the pipeline), with the image or prompt changed,
+and scores the answers against the human labels: a real object is right when
+kept in its group, a box with no human label is right when dropped (on IDD
+some of those are real objects IDD does not label). Without a change the
+replay gives the run's answers (Bosch lamp state: 79.4% right, as in the
+run). Qwen3-VL-8B, 400 questions of each kind at most:
+
+| Change | Vistas: real kept / false dropped | IDD: real kept / false dropped | Answers as in the run (IDD) |
+|---|---|---|---|
+| none | 86.2% / 19.9% | 81.8% / 40.3% | 100% |
+| prompt says "taken in India" | – | 82.1% / 39.4% | 96% |
+| prompt says "taken in Germany" | – | 82.1% / 39.0% | 93% |
+| prompt says "taken in the United States" | – | 81.6% / 41.5% | 94% |
+| box content mirrored | 85.7% / 18.7% | 82.5% / 40.1% | 86% |
+| box content blurred | 32.3% / 66.9% | 21.8% / 71.0% | 20% |
+| whole frame grey | 84.0% / 22.1% | – | – |
+
+- **A stated country changes nothing:** the VLM is not told where a frame is
+  from, and telling it a wrong country moves no score by more than 1.5
+  points. Its answers come from the image, not from a regional prior.
+- **Blurring only the object breaks it:** with the surroundings sharp and
+  the object blurred, real objects are kept 22-32% of the time instead of
+  82-86%. The answers depend on the object's own pixels, not on context.
+
+**Colour** (Bosch, 374 labelled vehicle lights): with red and green swapped
+in the image, 95% of red and green lamps are read as the swapped colour
+(right for the original label 0.6%). In grey the VLM gives a state for 38%
+of lights instead of 88%, and those are 93% right (from the lit lamp's
+position).
+
+**Text** (`evaluation/text_probe.py`, 431 GTSRB speed-limit signs, number
+erased and drawn again): the limit is read in both option orders for 93.7%
+of the photographed signs, 100% when the same number is redrawn, and 100%
+when another limit is drawn; the erased limit is never named. Mirrored signs
+are still read 73% of the time. (Redrawn digits are sharper than the
+photographed ones.)
+
+**Driving VLM.** Qwen-Drive-1.0-4B (Qwen's driving VLM, September 2026, VQA
+mode) in place of Qwen3-VL-8B on the same questions and images:
+
+| Test | Qwen3-VL-8B | Qwen-Drive-1.0-4B |
+|---|---|---|
+| Vistas: real kept / false dropped / right | 86.2% / 19.9% / 69.2% | 89.3% / 12.9% / 69.7% |
+| IDD: real kept / false dropped / right | 81.8% / 40.3% / 62.8% | 84.6% / 20.4% / 55.2% |
+| IDD, prompt says "taken in Germany": right | 62.4% | 55.4% |
+| Bosch lamp state: right of given (state given) | 79.4% (88.2%) | 67.0% (94.9%) |
+| Bosch, red and green swapped: read as the swapped colour | 95.0% | 79.1% |
+| GTSRB limit read: original / other number drawn / mirrored | 93.7% / 100% / 73.3% | 94.7% / 100% / 67.3% |
+
+The driving model keeps more real objects but rejects half as many wrong
+boxes on IDD, and reads lamp states worse; on Vistas the two are level. It
+is the weaker verifier for the pipeline. It shows the same behaviour in the
+robustness tests: a stated country changes nothing, swapped colours are
+read as shown, and a redrawn limit is read, never the erased one.
+
 ### Tested and not adopted
 
 - **Mask2Former lamp heads as streetlights.** Adding the panoptic model's
@@ -180,8 +261,29 @@ gives 80.6%, with 83% of the 1,775 changes right.
   the boxes would be heads only while the pipeline boxes whole lamp posts.
 - **Splitting huge panoptic boxes.** Only 22 of the 3,257 false boxes on the
   held-out Vistas images cover more than a quarter of the frame.
-- **Detector proposals for bicycles, animals and other vehicles** would
-  recover about 150 Vistas objects (about +0.004 F1); left for the next full run.
+- **Detector proposals for bicycles, animals and other vehicles**
+  (implemented 2026-12-02 behind `detector_proposals.extra_groups`, off by
+  default until a full run has tested it). The pipeline takes no detector boxes for these
+  groups, so only the scene VLM finds them. Simulated on the existing runs
+  by adding Mask2Former and YOLO11x boxes of these groups (confidence >= 0.7)
+  that no teacher box covers, without the verification step (so precision
+  is a lower bound), objects of at least 24 px:
+
+  | Group | Vistas F1 now -> with proposals | IDD F1 now -> with proposals |
+  |---|---|---|
+  | Bicycle | 0.576 -> 0.679 (recall 46% -> 69%) | 0.600 -> 0.625 |
+  | Animal | 0.231 -> 0.605 (recall 16% -> 68%) | 0.267 -> 0.500 |
+  | Other vehicle | 0.134 -> 0.418 (recall 7.5% -> 35%) | 0.562 -> 0.639 |
+  | All groups | 0.747 -> 0.749 | 0.696 -> 0.701 |
+
+  As implemented, these groups are fused add-only (a teacher box no detector
+  confirms is kept, unlike the groups in replace mode). An added box gets a
+  general class ("Other Vehicle" -> auto-rickshaw, "Ground Animal" -> other
+  animal, "Wheeled Slow" -> handcart), and verification offers it its
+  group's fine classes (auto-rickshaw, cycle rickshaw, electric tempo,
+  handcart, bullock or donkey cart; cow, sheep, camel, elephant, kangaroo,
+  other animal) plus a few common movers. The confidence threshold (0.7)
+  is the one the pipeline uses for trucks and buses.
 
 ## History
 

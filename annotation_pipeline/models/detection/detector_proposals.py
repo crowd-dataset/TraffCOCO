@@ -9,7 +9,8 @@ Mapillary Vistas validation images (2026-11-22) its raw boxes covered 26%
 of the labelled objects, and the exported boxes reached 71% precision but
 24% recall. Two detectors trained for this find far more:
 
-* YOLO11x (COCO) for cars, people, vehicle traffic lights and motorcycles;
+* YOLO26x (COCO) for cars, people, vehicle traffic lights and motorcycles
+  (YOLO11x until 2026-12-02, see DEFAULT_YOLO_CLASSES);
 * Mask2Former panoptic (Mapillary Vistas) for traffic signs, trucks,
   buses, billboards, riders, crosswalks and manholes, which COCO lacks.
 
@@ -32,7 +33,7 @@ up to ``panoptic_max_side`` pixels on the long side instead.
 Outputs (under ``outputs/detector_proposals``)
 ----------------------------------------------
 <stem>.json   the proposals of one image (reused when the stage runs again
-              with the same detector classes)
+              with the same detector classes and YOLO weights)
 """
 
 from __future__ import annotations
@@ -51,12 +52,19 @@ from custom_logger import CustomLogger
 logger = CustomLogger(__name__)
 
 
-# COCO class name -> (ontology class, minimum confidence). Thresholds are
-# the per-group best F1 on 40 Vistas dev images.
+# COCO class name -> (ontology class, minimum confidence). YOLO11x's
+# thresholds were the per-group best F1 on 40 Vistas dev images (car 0.35,
+# person 0.15, traffic light 0.15, motorcycle 0.25). YOLO26x scores boxes
+# differently, so on 2026-12-02 its thresholds were set to give the
+# precision YOLO11x had on the 143 Vistas tuning images (motorcycle kept:
+# too few there). With them the proposals score as with YOLO11x on the
+# 1,397 held-out Vistas images (F1 0.730 vs 0.731, objects >= 24 px) and a
+# little better on IDD (0.619 vs 0.611); alone, YOLO26x is ahead on people,
+# traffic lights and motorcycles.
 DEFAULT_YOLO_CLASSES: dict[str, tuple[str, float]] = {
-    "car": ("car", 0.35),
-    "person": ("pedestrian", 0.15),
-    "traffic light": ("traffic_light_3_phase", 0.15),
+    "car": ("car", 0.40),
+    "person": ("pedestrian", 0.20),
+    "traffic light": ("traffic_light_3_phase", 0.25),
     "motorcycle": ("motorcycle", 0.25),
 }
 
@@ -81,6 +89,36 @@ DEFAULT_PANOPTIC_CLASSES: dict[str, tuple[str, float]] = {
 # Panoptic label of a lamp head.
 LAMP_HEAD_LABEL = "Street Light"
 
+# Bicycles, animals and other vehicles (rickshaws, carts, ...): added with
+# detector_proposals.extra_groups. The pipeline otherwise takes no detector
+# boxes for them, so only the scene VLM finds them. Simulated on the
+# existing runs (2026-12-02, adding detector boxes no teacher box covers,
+# objects of at least 24 px), F1 on held-out Vistas went from 0.58 to 0.68
+# for bicycles, 0.23 to 0.61 for animals and 0.13 to 0.42 for other
+# vehicles, and on IDD from 0.56 to 0.64 for other vehicles. The threshold
+# is the one of the other panoptic vehicle classes. Fusion keeps teacher
+# boxes of these groups that no detector confirms (detector_fusion
+# ADD_ONLY_GROUPS), and verification picks the fine class of an added box
+# among its group's classes.
+EXTRA_YOLO_CLASSES: dict[str, tuple[str, float]] = {
+    "bicycle": ("bicycle", 0.7),
+    "cow": ("cow_on_road", 0.7),
+    "sheep": ("sheep_on_road", 0.7),
+    "elephant": ("elephant_on_road", 0.7),
+    "horse": ("wildlife_on_road", 0.7),
+    "dog": ("wildlife_on_road", 0.7),
+    "cat": ("wildlife_on_road", 0.7),
+    "bear": ("wildlife_on_road", 0.7),
+    "zebra": ("wildlife_on_road", 0.7),
+    "giraffe": ("wildlife_on_road", 0.7),
+}
+EXTRA_PANOPTIC_CLASSES: dict[str, tuple[str, float]] = {
+    "Bicycle": ("bicycle", 0.7),
+    "Ground Animal": ("wildlife_on_road", 0.7),
+    "Other Vehicle": ("auto_rickshaw", 0.7),
+    "Wheeled Slow": ("handcart", 0.7),
+}
+
 
 def proposal_output_dir(outputs_dir: Path) -> Path:
 
@@ -96,18 +134,19 @@ def _class_table(raw: Any, default: dict[str, tuple[str, float]]) -> dict[str, t
 
 
 class DetectorProposalEngine:
-    """YOLO11x and Vistas panoptic Mask2Former boxes for one run."""
+    """YOLO26x and Vistas panoptic Mask2Former boxes for one run."""
 
     def __init__(
         self,
         output_dir: Path,
-        yolo_weights: str = "yolo11x.pt",
+        yolo_weights: str = "yolo26x.pt",
         yolo_image_size: int = 1920,
         yolo_classes: dict | None = None,
         panoptic_model_id: str = "facebook/mask2former-swin-large-mapillary-vistas-panoptic",
         panoptic_max_side: int = 1920,
         panoptic_classes: dict | None = None,
         device: str | None = None,
+        extra_groups: bool = False,
     ) -> None:
 
         self.output_dir = Path(output_dir)
@@ -117,6 +156,10 @@ class DetectorProposalEngine:
         self.panoptic_model_id = panoptic_model_id
         self.panoptic_max_side = int(panoptic_max_side)
         self.panoptic_classes = _class_table(panoptic_classes, DEFAULT_PANOPTIC_CLASSES)
+        if extra_groups:
+            # Classes the config already sets keep their own entry.
+            self.yolo_classes = {**EXTRA_YOLO_CLASSES, **self.yolo_classes}
+            self.panoptic_classes = {**EXTRA_PANOPTIC_CLASSES, **self.panoptic_classes}
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
 
     # ------------------------------------------------------------------
@@ -156,7 +199,7 @@ class DetectorProposalEngine:
                     boxes.append({
                         "bbox": [round(float(v), 1) for v in xyxy],
                         "class_name": class_name,
-                        "detector": "yolo11x",
+                        "detector": Path(self.yolo_weights).stem,
                         "detector_label": label,
                         "detector_confidence": round(float(conf), 3),
                     })
@@ -254,13 +297,18 @@ class DetectorProposalEngine:
 
     def _labels(self) -> dict[str, list[str]]:
 
-        return {"yolo": sorted(self.yolo_classes), "panoptic": sorted(self.panoptic_classes)}
+        return {
+            "yolo": sorted(self.yolo_classes),
+            "panoptic": sorted(self.panoptic_classes),
+            "yolo_weights": Path(self.yolo_weights).name,
+        }
 
     def process_images(self, image_paths: list[Path]) -> dict[str, list[dict]]:
         """Return {image name: proposals}; cached per image under output_dir.
 
         A cached file is reused only if it was made with the same detector
-        classes, so adding a class (such as lamp heads) runs the detectors again.
+        classes and YOLO weights, so adding a class (such as lamp heads) or
+        changing the weights runs the detectors again.
         """
 
         self.output_dir.mkdir(parents=True, exist_ok=True)

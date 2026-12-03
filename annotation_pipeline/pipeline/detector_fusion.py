@@ -48,6 +48,11 @@ the frame edge are kept). On the two reviewed sets of 100 CROWD frames
 sign boxes and 3 false ones. Overlays elsewhere (captions across the
 middle) are not caught.
 
+With ``detector_proposals.extra_groups`` the detectors also propose
+bicycles, animals and other vehicles (rickshaws, carts, ...); these groups
+are add-only (``ADD_ONLY_GROUPS``): a grounding box no detector confirms is
+kept, since the scene VLM finds cows, carts and rickshaws the detectors miss.
+
 Added boxes go through de-duplication and the conflict check like any
 other box, so the scene VLM still decides their finer class, light state
 or sign type. The conflict check keeps a detector box in its group and
@@ -95,6 +100,16 @@ CROSSWALK = frozenset({
     "zebra_crossing", "pedestrian_crossing_controlled", "school_crossing_marking",
     "ladder_crossing",
 })
+# Groups proposed only with detector_proposals.extra_groups. A teacher box
+# of these groups that no detector confirms is kept even in replace mode:
+# the scene VLM finds cows, carts and rickshaws the street-scene detectors
+# miss.
+BICYCLE = frozenset({"bicycle", "bakfiets_cargo_bike"})
+OTHER_VEHICLE = frozenset({
+    "auto_rickshaw", "tuk_tuk", "cycle_rickshaw", "becak", "xich_lo", "handcart", "bullock_cart",
+    "nosimon", "electric_tempo", "qingqi_rickshaw", "tonga", "tricycle_ph", "donkey_cart",
+})
+ADD_ONLY_GROUPS = frozenset({"bicycle", "other_vehicle", "animal"})
 PEDESTRIAN_SIGNALS = re.compile(
     r"^(pedestrian_signal|bicycle_signal|ampelmann_signal"
     r"|traffic_light_(pedestrian|bicycle|toucan).*)$"
@@ -127,6 +142,19 @@ def fusion_group(class_name: str, super_category: str | None) -> str | None:
         return "traffic_light"
     if super_category == "traffic_sign":
         return "traffic_sign"
+    return None
+
+
+def extra_fusion_group(class_name: str, super_category: str | None = None) -> str | None:
+    """Group of a class in ADD_ONLY_GROUPS (bicycle, other vehicle, animal), or None."""
+
+    name = str(class_name or "").strip().lower().replace(" ", "_")
+    if name in BICYCLE:
+        return "bicycle"
+    if name in OTHER_VEHICLE:
+        return "other_vehicle"
+    if name.endswith("_on_road"):
+        return "animal"
     return None
 
 
@@ -177,7 +205,7 @@ def fuse_proposals(
     """
 
     def group_of(name: str) -> str | None:
-        return fusion_group(name, class_groups.get(name))
+        return fusion_group(name, class_groups.get(name)) or extra_fusion_group(name, class_groups.get(name))
 
     def name_of(detection: dict[str, Any]) -> str:
         return str(
@@ -233,7 +261,7 @@ def fuse_proposals(
                 "detector_confidence": proposal.get("detector_confidence"),
             })
             counts["matched"] += 1
-        elif group in covered and mode == "replace":
+        elif group in covered and mode == "replace" and group not in ADD_ONLY_GROUPS:
             counts["dropped"] += 1
         else:
             if group in covered:

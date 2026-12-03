@@ -183,7 +183,7 @@ class ModelsConfig:
     # boxes; empty means the built-in default list.
     surface_segmentation_marking_classes: tuple = ()
 
-    # Detector proposals (YOLO11x + Vistas panoptic Mask2Former): the
+    # Detector proposals (YOLO26x + Vistas panoptic Mask2Former): the
     # "detector_proposals" config block; empty values mean the defaults
     # in models/detection/detector_proposals.py.
     detector_proposals: Any = None
