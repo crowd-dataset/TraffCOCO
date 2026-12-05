@@ -4,6 +4,7 @@ format of evaluation/vistas/score_groups.py, so the pipeline and the
 baselines are scored on Indian roads the same way as on Vistas.
 
   python evaluation/idd/prepare.py ~/datasets/idd/IDD_Detection OUT_DIR [N=500] [SEED=2026]
+  python evaluation/idd/prepare.py ~/datasets/idd/IDD_Detection OUT_DIR IDS.txt   (a list of val ids)
 
 Writes OUT_DIR/frames/<name>.jpg (IDD's path with "/" replaced by "__"),
 OUT_DIR/gt.json ({frame: {width, height, boxes: [{group, name, bbox}]}})
@@ -44,11 +45,15 @@ def to_idd_groups(pred: dict) -> dict:
 
 def main() -> None:
     root, out = Path(sys.argv[1]).expanduser(), Path(sys.argv[2])
-    n = int(sys.argv[3]) if len(sys.argv) > 3 else 500
-    seed = int(sys.argv[4]) if len(sys.argv) > 4 else 2026
-    ids = [line.strip() for line in (root / "val.txt").read_text().splitlines() if line.strip()]
-    random.seed(seed)
-    ids = sorted(random.sample(ids, n))
+    if len(sys.argv) > 3 and Path(sys.argv[3]).is_file():
+        # A list of IDD ids (as in val.txt, with "/") instead of a random sample.
+        ids = sorted(line.strip() for line in Path(sys.argv[3]).read_text().splitlines() if line.strip())
+    else:
+        n = int(sys.argv[3]) if len(sys.argv) > 3 else 500
+        seed = int(sys.argv[4]) if len(sys.argv) > 4 else 2026
+        ids = [line.strip() for line in (root / "val.txt").read_text().splitlines() if line.strip()]
+        random.seed(seed)
+        ids = sorted(random.sample(ids, n))
     (out / "frames").mkdir(parents=True, exist_ok=True)
     gt = {}
     for i in ids:

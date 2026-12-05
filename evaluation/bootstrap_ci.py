@@ -5,10 +5,19 @@ same resampled images for every method).
 
   python evaluation/bootstrap_ci.py GT OURS.json BASELINE.json@0.6 ... [--min-side 24]
          [--frames ids.txt] [--groups a,b,...] [--signals-as-lights] [--n 2000]
+         [--cluster-regex REGEX]
 
 Each prediction file is in the group format of evaluation/vistas/score_groups.py;
 ``FILE@T`` keeps only boxes with score >= T (the baseline's best threshold
 from evaluation/score_sweep.py --sweep).
+
+``--cluster-regex`` resamples clusters of images instead of single images:
+images whose names give the same first captured group of the regex (a drive,
+a video, a channel) are drawn together, because the frames of one drive are
+not independent. The regex is searched in the image name and must match every
+image. For IDD frames ``'__(.+)__'`` is the drive; for CROWD frames
+``'^(.+)_[0-9]+$'`` is the video. Without the option images are resampled one
+by one, as before.
 """
 
 from __future__ import annotations
@@ -17,6 +26,7 @@ import argparse
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -51,6 +61,36 @@ def f1(counts: list[list[int]]) -> float:
     return 2 * t / (2 * t + fp + fn) if t else 0.0
 
 
+def clusters(frames: list[str], regex: str) -> list[list[str]]:
+    """The images grouped by the first captured group of ``regex``, in the order of the captured names."""
+    pattern = re.compile(regex)
+    if pattern.groups < 1:
+        raise SystemExit("--cluster-regex needs a captured group, for example '__(.+)__'")
+    by_name: dict[str, list[str]] = {}
+    missed = []
+    for frame in frames:
+        found = pattern.search(frame)
+        if found is None or found.group(1) is None:
+            missed.append(frame)
+        else:
+            by_name.setdefault(found.group(1), []).append(frame)
+    if missed:
+        raise SystemExit(f"--cluster-regex gives no cluster for {len(missed)} of {len(frames)} images, "
+                         f"for example {missed[0]}")
+    if len(by_name) < 2:
+        raise SystemExit(f"--cluster-regex puts all {len(frames)} images in one cluster: nothing to resample")
+    return [by_name[name] for name in sorted(by_name)]
+
+
+def resamples(frames: list[str], n: int, seed: int, cluster_regex: str | None = None) -> list[list[str]]:
+    """``n`` bootstrap samples of the images; with ``cluster_regex`` whole clusters are drawn, as many as there are."""
+    rng = random.Random(seed)
+    if not cluster_regex:
+        return [[rng.choice(frames) for _ in frames] for _ in range(n)]
+    groups = clusters(frames, cluster_regex)
+    return [[frame for _ in groups for frame in rng.choice(groups)] for _ in range(n)]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("gt")
@@ -61,18 +101,23 @@ def main() -> None:
     ap.add_argument("--signals-as-lights", action="store_true")
     ap.add_argument("--n", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--cluster-regex", help="resample together the images whose names share this regex's first group")
     a = ap.parse_args()
     runs = [per_frame(a.gt, s, a) for s in a.preds]
     frames = sorted(set.intersection(*(set(r) for r in runs)))
-    rng = random.Random(a.seed)
-    samples = [[rng.choice(frames) for _ in frames] for _ in range(a.n)]
+    samples = resamples(frames, a.n, a.seed, a.cluster_regex)
 
     def ci(values: list[float]) -> tuple[float, float]:
         v = sorted(values)
         return v[int(0.025 * len(v))], v[int(0.975 * len(v)) - 1]
 
     base = [f1([runs[0][f] for f in s]) for s in samples]
-    print(f"{len(frames)} images, {a.n} resamples, min side {a.min_side}")
+    if a.cluster_regex:
+        count = len(clusters(frames, a.cluster_regex))
+        print(f"{len(frames)} images in {count} clusters ({a.cluster_regex}), {a.n} resamples of clusters, "
+              f"min side {a.min_side}")
+    else:
+        print(f"{len(frames)} images, {a.n} resamples, min side {a.min_side}")
     for spec, run in zip(a.preds, runs):
         point = f1([run[f] for f in frames])
         boot = [f1([run[f] for f in s]) for s in samples]
