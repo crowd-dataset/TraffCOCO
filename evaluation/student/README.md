@@ -14,9 +14,12 @@ mapped to the Vistas evaluation groups, and both are scored on the Vistas
 4. `predict_groups.py` writes each model's boxes on the validation frames;
    the score threshold is picked by a sweep, as for the zero-shot baselines.
 
-**Status (2026-12-02).** Running on 2,000 Vistas training images: YOLO26m
-(1,280 px, 80 epochs, batch 8, seed 0) is trained once on the teacher labels
-and once on the human labels of the same images, then both are scored on the
-1,397 held-out Vistas validation images and on the 500 IDD frames
-(`predict_groups.py --images` for frames other than Vistas). Results will be
-added to [docs/results.md](../../docs/results.md).
+**Status (2026-12-04): done** on 2,000 Vistas training images. YOLO26m
+(1,280 px, up to 80 epochs, batch 8, seed 0) was trained once on the teacher
+labels and once on the human labels of the same images. Both were scored on
+the 1,397 held-out Vistas validation images and on the 500 IDD frames
+(`predict_groups.py --images` for frames other than Vistas); intervals come
+from `evaluation/bootstrap_ci.py FILE@T`. For objects >= 24 px, the
+teacher-label student reaches F1 0.747 on Vistas and 0.635 on IDD; the
+human-label student reaches 0.777 and 0.671. See
+[docs/results.md](../../docs/results.md).

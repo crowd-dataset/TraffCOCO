@@ -13,7 +13,7 @@ at least half inside them, as COCO's crowd regions do. Baselines are scored
 at the score threshold that gives their best F1 on the test images
 themselves, which favours them; the pipeline has no such threshold.
 
-## Current results (2026-11-30)
+## Current results (2026-12-05)
 
 Test sets:
 
@@ -23,6 +23,7 @@ Test sets:
 | IDD Detection validation (India) | 500 | human boxes, twelve groups | out of domain: no model of the pipeline, and none of the supervised baselines, was trained on it. IDD does not tell pedestrian and bicycle signals from vehicle lights, so they count as traffic lights. |
 | Bosch Small Traffic Lights test | 300 | light boxes with the lit lamp | lamp state (red, yellow, green, off). |
 | FGVD test (India) | 200 | 948 vehicles with fine type | vehicle type: car, motorcycle, scooter, auto-rickshaw, truck, bus. |
+| GTSRB (speed-limit signs) | 431 | sign class | whether the VLM reads the number (robustness tests). |
 
 The three thresholds of the rider rule and the occupant check's 80% were set
 on all Vistas validation images; together they move about 300 boxes.
@@ -52,7 +53,25 @@ above were made with YOLO11x. Since 2026-12-02 the pipeline uses YOLO26x,
 the newest Ultralytics detector: alone it is slightly ahead of YOLO11x,
 merged with Mask2Former the two are the same, and the pipeline's proposals
 built with it score F1 0.730 on held-out Vistas (YOLO11x 0.731) and 0.619
-on IDD (0.611). The full pipeline has not been run again with it yet.
+on IDD (0.611).
+
+**The full pipeline with YOLO26x** (2026-12-05). The run changed nothing but the
+detector proposals. It started from the annotation stage on the saved scene answers
+and grounding, on the same 1,361 held-out Vistas images and 500 IDD frames as the
+detector-off ablation. Scores against the reported (YOLO11x) output, paired
+bootstrap:
+
+| | Vistas all sizes F1 | Vistas >= 24 px P / R / F1 | IDD all sizes F1 | IDD >= 24 px P / R / F1 |
+|---|---|---|---|---|
+| Reported (YOLO11x) | 0.557 | 81.1 / 69.3 / 0.747 | 0.594 | 77.3 / 63.3 / 0.696 |
+| Rerun with YOLO26x | 0.561 | 80.8 / 69.6 / 0.748 | 0.599 | 77.9 / 63.7 / 0.701 |
+
+- **Size of the differences:** +0.000 [-0.002, +0.003] on Vistas and +0.005
+  [-0.003, +0.012] on IDD for objects >= 24 px. Two runs with the same detector
+  differ by about as much (0.003 F1 on 95 Vistas images).
+- **The one clear change** is IDD traffic lights: precision goes from 21% to 32%
+  and recall from 47% to 60%.
+- **Where the reported numbers stand:** they hold for the released pipeline.
 
 **Where the boxes come from** (`evaluation/provenance.py`, objects >= 24 px).
 The detector proposals alone (as the reported runs made them) already reach
@@ -67,6 +86,43 @@ where the detectors are outside their training data:
 | Right proposals removed | 3.3% | 5.5% |
 | Right pipeline boxes that no proposal has (VLM path) | 5.6% | 11.2% |
 | Labelled objects that neither finds | 28% | 33% |
+
+**Without the detectors** (detector-off ablation, 2026-12-03). The pipeline
+was run again on the same frames from the annotation stage with
+`detector_proposals.enabled` set to false. It reused the saved scene answers
+and grounding, so only the scene VLM and LocateAnything propose boxes;
+verification and the specialist steps are unchanged. The same rerun with the
+detectors on reproduces the reported output: F1 0.752 against 0.755 on 95
+Vistas images (1,047 against 1,050 matched boxes), and 35 of the 37 boxes on
+10 IDD frames (the occupant check removes the other two). Vistas uses 1,361 of
+the 1,397 held-out images; the other 36 have no saved grounding.
+
+| Boxes from | Vistas all sizes F1 | Vistas >= 24 px P / R / F1 | IDD all sizes F1 | IDD >= 24 px P / R / F1 |
+|---|---|---|---|---|
+| Detector proposals alone | 0.538 | 79.6 / 67.6 / 0.731 | 0.529 | 62.8 / 59.5 / 0.611 |
+| VLM path alone (detectors off) | 0.365 | 78.1 / 46.0 / 0.579 | 0.475 | 76.4 / 49.2 / 0.598 |
+| Both (the pipeline) | 0.557 | 81.1 / 69.3 / 0.747 | 0.594 | 77.3 / 63.3 / 0.696 |
+
+Paired bootstrap, 2,000 resamples, objects >= 24 px. Over the proposals, the
+pipeline gains +0.017 [+0.013, +0.020] on Vistas and +0.085 [+0.074, +0.097]
+on IDD. Over the VLM path it gains +0.168 [+0.159, +0.177] and +0.098
+[+0.082, +0.114]. It is ahead in every resample. Over all sizes the gains are
++0.019, +0.065, +0.192 and +0.119, again ahead in every resample.
+
+- **On IDD**, the VLM path alone is about as good as the detector proposals,
+  at far higher precision (76% against 63%; persons 80% against 32%). It is
+  ahead of all three zero-shot detectors and YOLO11x, and behind only
+  Mask2Former.
+- **On Vistas**, where Mask2Former is in domain, the detectors carry most of
+  the score. The VLM path is ahead of Grounding DINO and OWLv2, and behind
+  YOLO-World and YOLO11x. It loses most recall on shop signs (10% against 62%)
+  and crosswalks (3% against 57%), which Mask2Former segments and the VLM
+  rarely names.
+- **Only the VLM path finds** bicycles, animals and "other vehicles" (IDD),
+  and streetlights and pedestrian and bicycle signals (Vistas). It finds them
+  about as often as the full pipeline.
+- **In short**, the two paths find different objects, and the VLM path is
+  worth most where the detectors are out of domain, as on the CROWD frames.
 
 [![precision and recall](../figures/precision_recall.png)](https://htmlpreview.github.io/?https://github.com/crowd-dataset/TraffCOCO/blob/main/figures/precision_recall.html)
 
@@ -92,6 +148,40 @@ real lights IDD did not label, and most unmatched sign boxes are shop and
 information boards.
 
 [![per group](../figures/per_group.png)](https://htmlpreview.github.io/?https://github.com/crowd-dataset/TraffCOCO/blob/main/figures/per_group.html)
+
+### Student: teacher labels against human labels (2026-12-04)
+
+The same detector, YOLO26m at 1,280 px (up to 80 epochs, batch 8, early stop
+after 25 epochs without improvement, seed 0), was trained twice on the same
+2,000 Vistas **training** images. One copy learned from the teacher's labels
+(45,724 boxes) and one from the human Vistas labels. Both were scored like the
+baselines, at their best-F1 score threshold
+(`evaluation/student/`, `evaluation/bootstrap_ci.py`):
+
+| Trained on | Vistas all sizes F1 | Vistas >= 24 px P / R / F1 | IDD all sizes F1 | IDD >= 24 px P / R / F1 |
+|---|---|---|---|---|
+| Human labels | 0.590 | 81.6 / 74.2 / 0.777 | 0.570 | 72.5 / 62.4 / 0.671 |
+| Teacher labels | 0.562 | 81.0 / 69.3 / 0.747 | 0.543 | 73.2 / 56.1 / 0.635 |
+| The teacher itself | 0.556 | 81.1 / 69.2 / 0.747 | 0.594 | 77.3 / 63.3 / 0.696 |
+
+- **On Vistas, the teacher-label student scores as well as the teacher:** F1
+  0.747 for objects >= 24 px (difference -0.000 [-0.006, +0.005]), and
+  slightly better over all sizes (+0.006 [+0.002, +0.010]). It reaches 96% of
+  the human-label student's F1 (-0.030 [-0.035, -0.025]), even though the
+  human labels come from the same dataset as the test images.
+- **On IDD**, where neither student is in domain, it reaches 95% of the
+  human-label student (-0.036 [-0.047, -0.023]) and stays below the teacher
+  (-0.061 [-0.076, -0.046]).
+- **The gap is mostly recall** in groups that the teacher labels sparsely on
+  the training images:
+  - other vehicles on IDD: recall 2% against 25%;
+  - streetlights on Vistas: 29% against 61%;
+  - pedestrian signals on Vistas: 43% against 69%.
+
+  On Vistas the two students are within three points on cars, people and
+  traffic signs.
+- **Training:** the teacher-label student stopped early at epoch 66 (best
+  epoch 41); the human-label student ran all 80 epochs.
 
 ### Qualitative comparison
 
