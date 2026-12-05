@@ -19,7 +19,7 @@ TraffCOCO labels everything on and beside the road in frames from the
 - **What.** A dataset of labelled traffic scenes from all over the world. [CROWD](https://github.com/crowd-dataset/crowd) has 84,038 dashcam videos from 10,735 places in 238 countries; one frame every 20 seconds gives 15 to 18 million frames. Labels are COCO-compatible boxes and masks over a 416-class traffic ontology, plus light states and sign text.
 - **How.** Nobody can hand-label millions of frames, so the labels are made by a *teacher*: a chain of open AI models that look at each frame, find and box every traffic object, check their own answers and fix what they get wrong. The teacher is slow (about 1.5 minutes per frame), so a fast *student* detector is trained on its labels to label the full set.
 - **How good.** Against labels drawn by people, the teacher's boxes are right 81% of the time on worldwide street images (Mapillary Vistas) and 77% on Indian roads (IDD), and it finds 69% and 63% of the objects. It beats every detector it was compared with, including the ones it is built from. Its fine labels (light state, who a signal is for, scooter or motorcycle, ...) are 92-99% right where people have labelled them.
-- **Where it stands.** The teacher works end to end and is measured. The student experiment is running. Labelling CROWD at full scale, checks by people on CROWD frames, and the public release are still to come; see [Project status](#project-status).
+- **Where it stands.** The teacher works end to end and is measured. A first student, trained on teacher labels, matches the teacher on Vistas and comes within 0.03–0.04 F1 of the same detector trained on human labels. Labelling CROWD at full scale, checks by people on CROWD frames, and the public release are still to come; see [Project status](#project-status).
 - **Where to start.** Read [Key terms](#key-terms) and [How it works](#how-it-works), then [Results](#results). To run it, see [Getting started](#getting-started).
 
 ## Contents
@@ -86,7 +86,7 @@ The teacher is then checked against human labels on four public datasets (next s
 
 ## Results
 
-*Measured 29 November to 2 December 2026. Every number below, with how it was made and its history, is in [docs/results.md](docs/results.md).*
+*Measured 29 November to 5 December 2026. Every number below, with how it was made and its history, is in [docs/results.md](docs/results.md).*
 
 **How to read the numbers.** The teacher's boxes are compared with boxes that **people drew** on public datasets. A box counts as right when it has the same coarse group (car, person, rider, traffic light, traffic sign, billboard, crosswalk, ...) as a human box and overlaps it by IoU 0.5 or more. *Precision* is the share of the teacher's boxes that are right, *recall* the share of the human boxes the teacher found, and *F1* combines both (higher is better; 1.0 is perfect). Six other detectors are scored the same way. Each of them is given the score threshold that gives its best F1 on the test images themselves, which favours them; the teacher gets no such help. See [Key terms](#key-terms) for the words used here.
 
@@ -99,7 +99,19 @@ The teacher is then checked against human labels on four public datasets (next s
 - **The teacher beats the detectors it is built on**, on their own training domain (Vistas, +0.020 F1) and by more out of domain (IDD, +0.054 F1). Both leads hold in every one of 2,000 paired bootstrap resamples of the images (95% intervals: +0.015 to +0.025 and +0.039 to +0.068).
 - **At the same recall it is far more precise:** where the merged detectors reach the teacher's recall, their precision is 75.6% on Vistas (teacher 81.1%) and 64.1% on IDD (teacher 77.3%).
 - **Where the gain comes from:** the detector proposals alone reach F1 0.731 on Vistas and 0.611 on IDD. Verification removes 25% (Vistas) and 61% (IDD) of the wrong detector boxes while losing 3–6% of the right ones, and 6–11% of the teacher's right boxes come from the VLM path alone. So the VLM adds little where the detector was trained (Vistas) and much where it was not (IDD). Details in [docs/results.md](docs/results.md).
-- **Detector version:** these results were made with YOLO11x; the pipeline now uses YOLO26x, which gives the same proposals on Vistas and slightly better ones on IDD (not yet rerun end to end).
+- **Without the detectors** (detector-off ablation), the VLM path alone:
+  - **IDD:** F1 0.598, close to the detector proposals (0.611) and at much higher precision (76% against 63%).
+  - **Vistas:** F1 0.579, well behind the proposals (0.731); Mask2Former was trained on Vistas.
+  - **Together:** the two are best on both sets (0.747 and 0.696), ahead in every bootstrap resample. The VLM path matters most where the detectors are out of domain. Details in [docs/results.md](docs/results.md).
+- **Student:**
+  - **Setup:** YOLO26m trained on the teacher's labels of 2,000 Vistas training images.
+  - **Vistas:** F1 0.747, the same as the teacher, against 0.777 for the same detector trained on human labels.
+  - **IDD:** 0.635 against 0.671.
+  - **Where it falls short:** mostly recall on groups the teacher labels sparsely (streetlights, pedestrian signals, other vehicles).
+- **Detector version:**
+  - These results were made with YOLO11x; the pipeline now uses YOLO26x.
+  - A full rerun with YOLO26x scores the same: F1 0.748 on Vistas and 0.701 on IDD, against 0.747 and 0.696.
+  - It finds traffic lights on IDD better: precision 32% against 21%, recall 60% against 47%.
 - **The VLM reads the object, not the setting:** telling it a wrong country changes nothing; swapping red and green in the image makes it read 95% of lamps as the swapped colour; a speed-limit sign with another number drawn on it is read as the new number every time; and blurring only the object drops real objects kept from 82–86% to 22–32%. Qwen-Drive-1.0-4B, a driving VLM, is the weaker verifier (it rejects half as many wrong boxes). Details in [docs/results.md](docs/results.md).
 - **All object sizes:** many labelled Vistas objects are a few pixels across, so recall over all sizes is lower: F1 0.556 on Vistas (precision 77.6%, recall 43.3%) and 0.594 on IDD.
 
@@ -135,14 +147,14 @@ The same on held-out Vistas images:
 
 ## Project status
 
-*As of 2 December 2026.*
+*As of 5 December 2026.*
 
 | Part | State |
 |---|---|
 | Teacher pipeline, end to end | **Done.** Runs on an NVIDIA DGX Spark (GB10), about 2.5 h per 100 frames with the scene VLM served by vLLM. |
 | Checks against human labels (Vistas, IDD, Bosch, FGVD), six baselines, bootstrap intervals | **Done** (results above). |
 | Specialist steps (signal type, lamp state, two-wheeler type, riders, occupants) | **Done**, each measured against human labels (the three classifiers on data they were not fitted on). |
-| Student experiment: YOLO26m trained on teacher labels vs on human labels, same 2,000 Vistas training images | **Running.** Teacher labels are being made (folder 8 of 20); training and scoring follow automatically. Expected around 4 December. |
+| Student experiment: YOLO26m trained on teacher labels vs on human labels, same 2,000 Vistas training images | **Done** (4 December): F1 0.747 vs 0.777 on Vistas, 0.635 vs 0.671 on IDD; the teacher itself 0.747 and 0.696. Details in [docs/results.md](docs/results.md). |
 | People checking the CROWD numbers that an LLM reviewed | **Waiting for reviewers.** A review page is ready; no answers yet. |
 | Labelling CROWD at scale (2–3 M frames) | **Not started**; needs a larger compute allocation. |
 | Release: licence, face and plate blurring, datasheet, benchmark splits | **Not started.** |
