@@ -37,6 +37,13 @@ regions labelled only as a group as `group: "ignore"`. Predictions use a matchin
   reports the best F1. That threshold is picked on the test images, which favours the baselines.
 - `bootstrap_ci.py` resamples images 2,000 times (paired: the same resamples for every method)
   and gives 95% intervals of each F1 and of the gap to the first method.
+- Frames of one drive or one video are not independent, so resampling single frames gives an
+  interval that is too narrow for such sets. `bootstrap_ci.py --cluster-regex REGEX` resamples
+  whole drives or videos instead: images whose names share the regex's first captured group are
+  drawn together. `'__(.+)__'` captures the drive of an IDD frame, `'^(.+)_[0-9]+$'` the video
+  of a frame named `<video id>_<second>`. On the 500 IDD frames (102 drives) the interval of
+  the pipeline's F1 widens from [0.681, 0.712] to [0.676, 0.720]. Without the option nothing
+  changes.
 
 ## Test sets
 
@@ -106,6 +113,40 @@ python evaluation/text_probe.py --gtsrb ~/datasets/gtsrb --out text.json
 
 The README figures are drawn from `figures/results.json`, which holds the numbers these
 commands printed (`tools/make_result_figures.py`).
+
+## Running the pipeline again: the rerun harness
+
+An ablation, a replay from saved work and a check of a newer commit all have the same three
+steps: build run folders, run them, score them against a reference. The scripts in
+[tools/rerun/](../tools/rerun/README.md) do these steps on the GPU machine, with parameters
+instead of fixed paths.
+
+| Step | Script | What it takes |
+|---|---|---|
+| Build a run folder | `tools/rerun/setup.sh EXP NAME --code SRC` | The code: a finished run folder, or a commit archived with `git archive` plus `--assets RUN` for the files git does not hold (checkpoints, SAM 2 files, environment links). `--patch JSON` is merged key by key into `config`. `--frames DIR` gives the input images. `--cache RUN` copies the saved scene answers and grounding of a finished folder, and the run then starts at the annotation stage |
+| Run | `tools/rerun/run.sh EXP [NAME ...]` | The folders, run in order. Finished folders are skipped, so it can be started again. The VLM server is started only if it is down, and stopped only if this experiment started it and no other job of the project exists |
+| Score | `tools/rerun/score.sh EXP LABEL --gt GT.json --ref REF.json RUN ...` | The ground truth and a reference in group format. `--idd` gives the two options IDD needs, `--cluster-regex` resamples drives or videos, `--same-within 0.01` prints PASS or FAIL against the reference |
+| Guard a long queue | `tools/rerun/watchdog.sh EXP SESSION` | Ends a run whose log has been silent for two hours |
+
+```bash
+bash tools/rerun/setup.sh $EXP off_00 --code TEMPLATE --cache FINISHED/i_00 \
+    --patch '{"detector_proposals": {"enabled": false}}'
+tmux new -d -s traffcoco-<task id> "bash tools/rerun/run.sh $EXP"
+bash tools/rerun/score.sh $EXP idd --gt idd/gt.json --ref reference.json --idd off_00 > $EXP/score_idd.txt
+```
+
+`score.sh` runs `vistas/coco2groups.py` on every folder, merges the group files, cuts the run
+and the reference to the frames both have, and prints what a result table needs: F1 with 95%
+intervals and the paired difference, for objects of at least 24 px and for all sizes, then
+precision and recall per group. On the 35 finished folders of the YOLO26x rerun it prints the
+same numbers as the hand-written scripts of that experiment did (IDD: reported pipeline 0.696,
+rerun 0.701; Vistas held-out: 0.747 and 0.748).
+
+`setup.sh` stops on a missing or empty argument and deletes nothing it did not make. It also
+refuses to call a folder ready when a run would silently skip a classifier (a missing
+checkpoint), download weights, or drop frames (`num_images` smaller than the number of frames).
+The [harness README](../tools/rerun/README.md) has every option; its tests run without a GPU:
+`python3 -m unittest discover -s tools/rerun/tests`.
 
 ## Folders
 

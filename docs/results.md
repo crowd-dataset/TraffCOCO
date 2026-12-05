@@ -87,6 +87,19 @@ where the detectors are outside their training data:
 | Right pipeline boxes that no proposal has (VLM path) | 5.6% | 11.2% |
 | Labelled objects that neither finds | 28% | 33% |
 
+**Box tightness** (2026-12-05, `evaluation/box_tightness.py`; scorer option `IOU_THR`). Objects >= 24 px, 1,361 Vistas held-out and 500 IDD frames, baselines at their best-F1 threshold at IoU 0.5 (re-picking it at 0.75 changes their F1 by at most 0.010):
+
+| Method | Vistas F1 @0.5 / @0.75 / mean IoU | IDD F1 @0.5 / @0.75 / mean IoU |
+|---|---|---|
+| TraffCOCO teacher | 0.747 / 0.663 / 0.879 | 0.696 / 0.521 / 0.825 |
+| YOLO11x + Mask2Former | 0.727 / 0.633 / 0.857 | 0.642 / 0.459 / 0.810 |
+| Mask2Former | 0.706 / 0.590 / 0.851 | 0.643 / 0.431 / 0.799 |
+| YOLO11x | 0.588 / 0.539 / 0.896 | 0.531 / 0.412 / 0.832 |
+| YOLO-World | 0.632 / 0.578 / 0.892 | 0.528 / 0.425 / 0.844 |
+| OWLv2 | 0.554 / 0.438 / 0.829 | 0.577 / 0.410 / 0.808 |
+
+The teacher stays ahead at the stricter IoU. Mean IoU counts only pairs matched at 0.5 (streetlights left out), so models that match fewer, easier objects score higher on it; read it with F1. Teacher boxes from detector proposals have mean IoU 0.882 on Vistas and 0.823 on IDD, boxes from the VLM path 0.817 and 0.837.
+
 **Without the detectors** (detector-off ablation, 2026-12-03). The pipeline
 was run again on the same frames from the annotation stage with
 `detector_proposals.enabled` set to false. It reused the saved scene answers
@@ -148,6 +161,24 @@ real lights IDD did not label, and most unmatched sign boxes are shop and
 information boards.
 
 [![per group](../figures/per_group.png)](https://htmlpreview.github.io/?https://github.com/crowd-dataset/TraffCOCO/blob/main/figures/per_group.html)
+
+### Mask quality against human masks (2026-12-05)
+
+Every exported mask is compared with the human instance mask of Mapillary Vistas, for all boxes the scorer matches to a labelled object on the 1,361 held-out images of the reported run (`evaluation/vistas/mask_quality.py`; Spark `~/traffcoco-c1-masks-2026-12-05/`, `run.sh`). Streetlights are left out of the totals: Vistas outlines only the lamp head. Intervals are 95%, from 2,000 resamples of images.
+
+| Objects | Pairs | Mean mask IoU | Median | At least 0.5 | At least 0.75 | Mean box IoU |
+|---|---|---|---|---|---|---|
+| At least 24 px | 13,530 | 0.831 [0.828, 0.834] | 0.879 | 95.8% | 81.1% | 0.878 |
+| All sizes | 20,705 | 0.784 [0.781, 0.787] | 0.828 | 93.1% | 68.3% | 0.845 |
+
+- **Per group, at least 24 px:** bus 0.889, traffic sign 0.881, truck 0.868, manhole 0.862, car 0.861, traffic light 0.836, shop sign 0.832, person 0.779, motorcycle 0.728, bicycle 0.675, rider 0.661, crosswalk 0.463.
+- **Masks follow their boxes:** mean 0.881 where the box IoU is at least 0.9, 0.594 where it is 0.5 to 0.6. Only 32% of masks beat their own box IoU; 97.3% of the human mask lies inside the pipeline's box on average.
+- **By box source:** grounded object with a detector's box 0.864; detector-only boxes 0.791 (Mask2Former) and 0.786 (YOLO26x); grounding only 0.791. Every mask is SAM 2.1's.
+- **Crosswalks measure a labelling difference:** the human mask is the whole crossing, the exported mask covers the painted bands (90% of it lies inside the human mask and covers 54% of it). Without crosswalks the means are 0.841 and 0.792.
+- **Open:** rider masks are larger than the human ones (they seem to take in part of the vehicle), and exported masks sit about 0.4 px lower and 0.25 px further right than the human ones (aligning them would add at most 0.01).
+- **Checks:** the pairs equal the scorer's true positives (13,730 and 21,514, streetlights included); a human mask compared with itself through the same resize and mask format gives exactly 1.000; a second count from `pairs.csv` gives the same means.
+- **Still to run (GPU, about an hour):** SAM 2.1 prompted with the human box as an upper bound, and Mask2Former's own masks, on the same objects (`--objects pairs.csv`).
+
 
 ### Student: teacher labels against human labels (2026-12-04)
 
