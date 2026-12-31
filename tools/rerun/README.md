@@ -149,6 +149,17 @@ it ends that folder's pipeline process and `run.sh` goes on with the next folder
 of the same user whose command line is `.venv/bin/python main.py` and whose working directory is that
 run folder; it never kills by name and touches no tmux session. `--once --dry-run` shows what it would do.
 
+Every queue that uses the GPU starts with its watchdog, in the same step as the queue itself:
+
+```bash
+tmux new -d -s <session> "bash EXP/queue.sh"
+tmux new -d -s <session>-watchdog "bash tools/rerun/watchdog.sh EXP <session> --limit 3600"
+```
+
+One hour of silence is far longer than any normal step (a grounding batch takes a few minutes), so a run that
+stays silent that long has stalled. The watchdog writes `watchdog: <run> silent for N s, ending pid ...` into
+`progress.log`; a queue can look for that line, keep the ended folder under another name and run it once more.
+
 ## Tests
 
 ```bash

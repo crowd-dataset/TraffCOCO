@@ -1,4 +1,4 @@
-"""Tests of tools/sampling/make_lists.py on a small synthetic mapping (task A2, lists v2)."""
+"""Tests of tools/sampling/make_lists.py on a small synthetic mapping (lists v2)."""
 
 import csv
 import hashlib

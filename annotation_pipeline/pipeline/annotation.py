@@ -81,6 +81,10 @@ class AnnotationEngine:
             else AnnotationVisualizer()
         )
 
+        # True after annotate_image() when the frame's grounding pass
+        # returned no box at all; read by the caller to decide on a retry.
+        self.last_frame_had_no_grounding = False
+
     # ================================================================
     # PUBLIC API
     # ================================================================
@@ -130,12 +134,6 @@ class AnnotationEngine:
             )
         )
 
-        if not grounding_detections:
-            raise ValueError(
-                f"No Locate Anything detections found "
-                f"in {cache_path}"
-            )
-
         logger.info(
             "Scene objects: %d",
             len(scene_objects),
@@ -146,12 +144,24 @@ class AnnotationEngine:
             len(grounding_detections),
         )
 
-        final_detections = (
-            self._build_final_detections(
-                scene_objects=scene_objects,
-                grounding_detections=grounding_detections,
+        # A frame in which grounding found nothing is a valid result:
+        # it gets zero annotation boxes, not an error. Boxes from other
+        # sources (for example the trained detector) are still added later.
+        self.last_frame_had_no_grounding = not grounding_detections
+
+        if self.last_frame_had_no_grounding:
+            logger.info(
+                "No grounded boxes in this frame; it gets zero "
+                "annotation boxes."
             )
-        )
+            final_detections: list[dict[str, Any]] = []
+        else:
+            final_detections = (
+                self._build_final_detections(
+                    scene_objects=scene_objects,
+                    grounding_detections=grounding_detections,
+                )
+            )
 
         logger.info(
             "Final detections: %d",

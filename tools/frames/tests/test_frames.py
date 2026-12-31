@@ -1,4 +1,4 @@
-"""Tests of tools/frames (task A3): the folder index and the parts of the frame reader that need no video."""
+"""Tests of tools/frames: the folder index and the parts of the frame reader that need no video."""
 
 import base64
 import csv
@@ -173,3 +173,68 @@ def test_relay_adds_the_login_and_serves_only_with_the_key_and_to_this_user(monk
     finally:
         relay.close()
         upstream.shutdown()
+
+
+def test_quality_flags_only_black_and_low_resolution():
+    night = {"contrast": 30.0, "edges": 0.006, "width": 1280, "height": 720}
+    black = {"contrast": 8.9, "edges": 0.0005, "width": 1280, "height": 720}
+    small = {"contrast": 60.0, "edges": 0.07, "width": 640, "height": 352}
+    dark_but_edged = {"contrast": 9.0, "edges": 0.01, "width": 1280, "height": 720}
+    assert F.quality_flags(night) == [] and F.quality_flags(dark_but_edged) == []
+    assert F.quality_flags(black) == ["black"] and F.quality_flags(small) == ["low_res"]
+
+
+def test_duplicate_flag_is_off_by_default():
+    records = [{"ok": 1, "dhash": "0" * 16, "flags": ""}, {"ok": 1, "dhash": "0" * 16, "flags": ""}]
+    F.mark_duplicates(records)
+    assert F.DUPLICATE_BITS is None and [r["flags"] for r in records] == ["", ""]
+
+
+def test_duplicates_are_marked_within_a_video_and_failures_are_skipped(monkeypatch):
+    monkeypatch.setattr(F, "DUPLICATE_BITS", 4)
+    a, near, far = "0" * 16, "0" * 15 + "7", "f" * 16
+    records = [{"ok": 1, "dhash": a, "flags": ""}, {"ok": 0}, {"ok": 1, "dhash": near, "flags": "low_res"},
+               {"ok": 1, "dhash": far, "flags": ""}]
+    F.mark_duplicates(records)
+    assert records[0]["flags"] == "" and records[3]["flags"] == ""
+    assert records[2]["flags"] == "low_res duplicate" and "flags" not in records[1]
+
+
+def test_old_manifest_header_is_upgraded_before_rows_are_appended(tmp_path):
+    old = [c for c in F.MANIFEST_COLUMNS if c not in ("contrast", "edges", "flags")]
+    path = tmp_path / "manifest.csv"
+    with open(path, "w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=old)
+        writer.writeheader()
+        writer.writerow({"frame": "a_1", "ok": 1, "file": "a_1.png", "dhash": "0" * 16})
+    assert F.upgrade_manifest(path) is True and F.upgrade_manifest(path) is False
+    with open(path, newline="") as handle:
+        reader = csv.DictReader(handle)
+        assert reader.fieldnames == F.MANIFEST_COLUMNS
+        rows = list(reader)
+    assert rows[0]["frame"] == "a_1" and rows[0]["dhash"] == "0" * 16 and rows[0]["flags"] == ""
+    assert F.upgrade_manifest(tmp_path / "missing.csv") is False
+
+
+def test_no_decoder_gives_a_failed_row_not_a_crash(tmp_path):
+    items = [{"frame": "abcdefghijk_3", "video": "abcdefghijk", "second": "3"}]
+    rows = F.read_video("abcdefghijk", items, {"abcdefghijk": "tue5"}, tmp_path, "png", "ffmpeg",
+                        "http://127.0.0.1:9/", None)
+    assert rows[0]["ok"] == 0 and rows[0]["why"] == "no decoder"
+
+
+def test_reflag_fills_flags_from_saved_frames(tmp_path):
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    (tmp_path / "frames").mkdir()
+    black = np.zeros((720, 1280, 3), np.uint8)
+    busy = (np.indices((720, 1280)).sum(axis=0) % 32 < 16).astype(np.uint8)[..., None].repeat(3, 2) * 255
+    cv2.imwrite(str(tmp_path / "frames" / "v_1.png"), black)
+    cv2.imwrite(str(tmp_path / "frames" / "v_2.png"), busy)
+    rows = [{"frame": "v_1", "video": "v", "second": 1, "ok": 1, "file": "v_1.png", "width": 1280, "height": 720,
+             "dhash": "0" * 16}, {"frame": "v_2", "video": "v", "second": 2, "ok": 1, "file": "v_2.png",
+                                  "width": 1280, "height": 720, "dhash": "f" * 16}]
+    write_manifest(tmp_path / "manifest.csv", rows)
+    counts = F.reflag(tmp_path)
+    got = F.latest_rows(tmp_path / "manifest.csv")
+    assert got["v_1"]["flags"] == "black" and got["v_2"]["flags"] == "" and counts == {"black": 1}

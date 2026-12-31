@@ -25,14 +25,18 @@ Usage:
   python tools/replay_export.py --run RUN_FOLDER --out NEW_FOLDER
   python tools/replay_export.py --run RUN_FOLDER --out NEW_FOLDER --off rider
   python tools/replay_export.py --run RUN_FOLDER --out NEW_FOLDER --set conflict_check.DETECTOR_KEEP_CONFIDENCE=0.5
+  python tools/replay_export.py --run RUN_FOLDER --out NEW_FOLDER --drop-grounding-retry
+  python tools/replay_export.py --run RUN_FOLDER --out NEW_FOLDER --drop-scene-follow-up
+  python tools/replay_export.py --run RUN_FOLDER --out NEW_FOLDER --drop-detector yolo26x
   python tools/replay_export.py --diff A/instances_final.json B/instances_final.json \
       --events A/events.jsonl --step rider       (or: --records A/conflict_check --action kept_detector_box)
 
 ``--off`` takes steps (postprocess, fusion, dedup, surface_markings, conflict_check, sign_type, signal_type,
-light_state, two_wheeler, rider, occupants, upright_shape, mask_duplicates, flat_barriers, roadside_support,
-second_pass) and single rules (fusion_replace, billboard, streetlight_lamp, video_overlay, detector_keep,
-neighbour_answer, pedestrian_rider). ``--set`` changes a number of a pipeline module for this replay; names that
-are bound when the module is loaded (function defaults) are refused, since the change would do nothing.
+light_state, two_wheeler, rider, occupants, masks, upright_shape, mask_duplicates, flat_barriers, roadside_support,
+second_pass; ``masks`` off exports every box without its stored mask, as if SAM 2 had not run) and single rules
+(fusion_replace, billboard, streetlight_lamp, video_overlay, detector_keep, neighbour_answer, pedestrian_rider).
+``--set`` changes a number of a pipeline module for this replay; names that are bound when the module is loaded
+(function defaults) are refused, since the change would do nothing.
 
 Written to ``--out``: ``COCO_FORMAT/annotations/instances_final.json`` (and the split and ``_v3`` files, as the
 pipeline writes them), ``conflict_check/<frame>.json``, ``events.jsonl`` (what every step did to every box),
@@ -72,7 +76,7 @@ sys.dont_write_bytecode = True
 
 STEPS = (
     "postprocess", "fusion", "dedup", "surface_markings", "conflict_check", "sign_type", "signal_type",
-    "light_state", "two_wheeler", "rider", "occupants", "upright_shape", "mask_duplicates", "flat_barriers",
+    "light_state", "two_wheeler", "rider", "occupants", "masks", "upright_shape", "mask_duplicates", "flat_barriers",
     "roadside_support", "second_pass",
 )
 # Single rules: a pipeline constant set so that the rule never fires, or a fusion argument (None).
@@ -567,7 +571,16 @@ class Replay:
 
     def __init__(self, run: Path, out: Path, code: Path | None = None, start: str = "auto", off: Any = (),
                  numbers: dict[str, float] | None = None, checkpoints: dict[str, str] | None = None,
-                 log: Path | None = None, limit: int = 0, classifiers: dict[str, Any] | None = None):
+                 log: Path | None = None, limit: int = 0, classifiers: dict[str, Any] | None = None,
+                 skip_detector_added: Any = (), drop_grounding_retry: bool = False,
+                 drop_scene_follow_up: bool = False, drop_detectors: Any = ()):
+        self.skip_detector_added = set(skip_detector_added)
+        self.drop_detectors = set(drop_detectors)
+        self.drop_grounding_retry = drop_grounding_retry
+        self.retry_dropped = 0
+        self.drop_scene_follow_up = drop_scene_follow_up
+        self.follow_up_dropped = 0
+        self.follow_up_objects_found = 0
         self.run = Path(run).resolve()
         self.outputs = self.run / "outputs"
         self.out = Path(out).resolve()
@@ -733,7 +746,8 @@ class Replay:
             for path in images:
                 saved = inputs / f"{path.stem}.json"
                 if saved.exists():
-                    dets[path.name] = json.loads(saved.read_text(encoding="utf-8"))["detections"]
+                    saved_dets = json.loads(saved.read_text(encoding="utf-8"))["detections"]
+                    dets[path.name] = self.without_retry(path, saved_dets)
                 else:
                     failed.append(path.name)
         else:
@@ -744,7 +758,7 @@ class Replay:
             )
             for path in images:
                 try:
-                    found = engine.annotate_image(path)
+                    found = self.without_retry(path, engine.annotate_image(path))
                     if "postprocess" not in self.off:
                         found = main.postprocess_detections(image_path=path, detections=found)
                     dets[path.name] = found
@@ -760,8 +774,126 @@ class Replay:
                     check["only_replay" if path.name in dets else "only_saved"] += 1
         self.counts["annotation"] = {"frames": len(images), "with_boxes": len(dets), "failed": len(failed),
                                      "boxes": sum(len(v) for v in dets.values()), **check}
+        if self.drop_grounding_retry:
+            self.counts["annotation"]["grounding_retry_dropped"] = self.retry_dropped
+        if self.drop_scene_follow_up:
+            self.counts["annotation"]["scene_follow_up_objects"] = self.follow_up_objects_found
+            self.counts["annotation"]["scene_follow_up_dropped"] = self.follow_up_dropped
         self.trace.record("1.annotation", {}, dets)
         return dets
+
+    def retry_objects(self, path: Path) -> set[int]:
+        """Scene objects whose boxes come from the grounding retry of this frame.
+
+        The pipeline's targeted retry asks the grounder again only for scene objects that got no box in the first
+        pass and saves what it found in ``outputs/locate_anything/retry/<frame>_missing_classes_parsed.json``;
+        every box of those objects is therefore a retry box. (The full retry of a frame with more than 30 boxes
+        replaces the whole first pass and leaves no such file; its boxes cannot be told apart and are kept.)
+        """
+
+        saved = self.outputs / "locate_anything" / "retry" / f"{path.stem}_missing_classes_parsed.json"
+        if not saved.exists():
+            return set()
+        ids = set()
+        for detection in json.loads(saved.read_text(encoding="utf-8")) or []:
+            try:
+                ids.add(int(detection.get("object_id")))
+            except (TypeError, ValueError):
+                continue
+        return ids
+
+    @staticmethod
+    def _answer_entries(text: str) -> list[dict[str, Any]]:
+        """The complete entries of a saved scene answer (a JSON array, possibly fenced or cut off)."""
+
+        text = text.strip()
+        if text.startswith("```"):
+            text = text.split("\n", 1)[1] if "\n" in text else ""
+        if text.rstrip().endswith("```"):
+            text = text.rstrip()[:-3]
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            data = None
+        if isinstance(data, dict):
+            data = next((v for v in data.values() if isinstance(v, list)), None)
+        if not isinstance(data, list):
+            data, start = [], text.find("[")
+            decoder, pos = json.JSONDecoder(), start + 1
+            while start >= 0:
+                while pos < len(text) and text[pos] in " \t\r\n,":
+                    pos += 1
+                if pos >= len(text) or text[pos] == "]":
+                    break
+                try:
+                    item, pos = decoder.raw_decode(text, pos)
+                except json.JSONDecodeError:
+                    break
+                data.append(item)
+        return [item for item in data if isinstance(item, dict)]
+
+    @staticmethod
+    def _entry_key(entry: dict[str, Any]) -> tuple[str, str]:
+        """Name and description of a scene entry, as the scene stage compares entries."""
+
+        name = next((entry[k] for k in ("observed_object", "object", "name", "label") if k in entry), "")
+        return str(name).strip().lower(), str(entry.get("description", "")).strip().lower()
+
+    def follow_up_objects(self, path: Path) -> set[int]:
+        """Scene objects of this frame that the scene stage's second question (the follow-up) added.
+
+        The scene stage saves its first answer in ``outputs/scene_cache/raw/<frame>.txt``, the follow-up's answer in
+        ``<frame>_follow_up.txt`` and the merged objects in ``outputs/scene_cache/parsed/<frame>.json`` (first
+        answer, then the kept follow-up entries, then the generic sweep entries). An object comes from the follow-up
+        when its name and description are in the follow-up's answer and not in the first answer.
+        """
+
+        cache = self.outputs / "scene_cache"
+        follow = cache / "raw" / f"{path.stem}_follow_up.txt"
+        parsed = cache / "parsed" / f"{path.stem}.json"
+        if not follow.exists() or not parsed.exists():
+            return set()
+        first = cache / "raw" / f"{path.stem}.txt"
+        first_keys = {self._entry_key(e) for e in self._answer_entries(first.read_text(encoding="utf-8"))} \
+            if first.exists() else set()
+        follow_keys = {self._entry_key(e) for e in self._answer_entries(follow.read_text(encoding="utf-8"))}
+        ids = set()
+        for obj in json.loads(parsed.read_text(encoding="utf-8")) or []:
+            if not isinstance(obj, dict) or obj.get("sweep"):
+                continue
+            key = self._entry_key(obj)
+            if key in follow_keys and key not in first_keys:
+                try:
+                    ids.add(int(obj.get("object_id")))
+                except (TypeError, ValueError):
+                    continue
+        return ids
+
+    def without_retry(self, path: Path, found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The grounding boxes of a frame without the retry's boxes (only with ``drop_grounding_retry``) and
+        without the boxes of the scene objects the follow-up added (only with ``drop_scene_follow_up``)."""
+
+        if not self.drop_grounding_retry and not self.drop_scene_follow_up:
+            return found
+
+        def object_id(detection: dict[str, Any]) -> int | None:
+            try:
+                return int(detection.get("object_id"))
+            except (TypeError, ValueError):
+                return None
+
+        if self.drop_grounding_retry:
+            ids = self.retry_objects(path)
+            kept = [d for d in found if object_id(d) not in ids]
+            self.retry_dropped += len(found) - len(kept)
+            found = kept
+        if self.drop_scene_follow_up:
+            ids = self.follow_up_objects(path)
+            self.follow_up_objects_found += len(ids)
+            kept = [d for d in found if object_id(d) not in ids]
+            self.follow_up_dropped += len(found) - len(kept)
+            found = kept
+        return found
 
     def stage_fusion(self, images: list[Path], dets: dict[str, list[dict[str, Any]]]) -> None:
         settings = dict(self.config.get("detector_proposals") or {})
@@ -777,9 +909,12 @@ class Replay:
             if not stored.exists():
                 missing += 1
                 self.note("fusion", "no_stored_proposals", path.name, None, "", "the detectors need the GPU")
-            lamps = fusion.LAMP_HEAD_LABEL in ((data.get("labels") or {}).get("panoptic") or [])
+            proposals = [p for p in data.get("proposals") or [] if p.get("detector") not in self.drop_detectors]
+            # The lamp heads come from the panoptic model: without its proposals there is no lamp check.
+            panoptic = not any(name.startswith("mask2former") for name in self.drop_detectors)
+            lamps = panoptic and fusion.LAMP_HEAD_LABEL in ((data.get("labels") or {}).get("panoptic") or [])
             fused, counts = fusion.fuse_proposals(
-                dets.get(path.name, []), data.get("proposals") or [], class_groups=self.class_groups,
+                dets.get(path.name, []), proposals, class_groups=self.class_groups,
                 class_ids=self.class_ids, mode=mode, image_name=path.name,
                 check_lamps=lamps and "streetlight_lamp" not in self.off,
                 image_size=None if "video_overlay" in self.off else self.size(path),
@@ -801,7 +936,18 @@ class Replay:
         for path in images:
             detections = dets.get(path.name, [])
             conflicts = cc.find_conflicts(detections, self.class_groups, self.class_confusions)
-            if not conflicts:
+            if self.skip_detector_added:
+                # As the pipeline's verification_skip_detector_added: these questions are not asked, the box keeps
+                # its label. Defined here too, because the run folder's own code may not have the option.
+                skipped = [i for i, c in conflicts.items() if c.get("kind") in self.skip_detector_added
+                           and str(detections[i].get("object_id", "")).startswith("det_")
+                           and self.class_groups.get(label_of(detections[i])) != cc.SIGN_GROUP
+                           and label_of(detections[i]) not in ("shop_sign", "billboard")]
+                for i in skipped:
+                    del conflicts[i]
+                counts["skipped_detector_added"] += len(skipped)
+            # As the pipeline: a frame without a question still has its sign types asked.
+            if not conflicts and not any(self.class_groups.get(label_of(d)) == cc.SIGN_GROUP for d in detections):
                 continue
             answers, raw = {}, {}
             for index, conflict in conflicts.items():
@@ -1110,6 +1256,12 @@ class Replay:
             stored_info = {"pipeline": json.loads(match.group(1))} if match else {}
         replay = {"tool": "tools/replay_export.py", "run": str(self.run), "code": str(self.code),
                   "off": sorted(self.off), "set": self.numbers, "date": datetime.date.today().isoformat()}
+        if self.drop_grounding_retry:
+            replay["drop_grounding_retry"] = True
+        if self.drop_scene_follow_up:
+            replay["drop_scene_follow_up"] = True
+        if self.drop_detectors:
+            replay["drop_detectors"] = sorted(self.drop_detectors)
         v3 = self.pipe.get("ontology_v3")
         for split in SPLITS + (None,):
             name = f"instances_{split or 'final'}"
@@ -1325,6 +1477,17 @@ def main() -> None:
                         help="classifier checkpoint for signal_type, light_state or two_wheeler")
     parser.add_argument("--log", type=Path, help="the run's log (default: the last one in outputs/logs)")
     parser.add_argument("--limit", type=int, default=0, help="replay only the first N frames")
+    parser.add_argument("--skip-detector-added", default="", metavar="KINDS",
+                        help="verification kinds not asked for boxes the detectors added (verify,mover_verify)")
+    parser.add_argument("--drop-grounding-retry", action="store_true",
+                        help="leave out the boxes the grounding retry added (scene objects named in "
+                             "outputs/locate_anything/retry/*_missing_classes_parsed.json)")
+    parser.add_argument("--drop-scene-follow-up", action="store_true",
+                        help="leave out the boxes of the scene objects the scene stage's follow-up question added "
+                             "(entries of outputs/scene_cache/raw/*_follow_up.txt that are not in the first answer)")
+    parser.add_argument("--drop-detector", default="", metavar="NAMES",
+                        help="leave out the stored proposals of these detectors (comma separated, as named in "
+                             "outputs/detector_proposals: yolo26x, mask2former_vistas_panoptic)")
     parser.add_argument("--indent", type=int, help="indent the JSON files as the pipeline does (2)")
     parser.add_argument("--no-compare", action="store_true", help="do not compare with the run's own export")
     parser.add_argument("--diff", nargs=2, metavar="INSTANCES", help="compare two exports instead of replaying")
@@ -1347,7 +1510,9 @@ def main() -> None:
     replay = Replay(
         args.run, args.out, code=args.code, start=args.start, off=[s for s in args.off.split(",") if s],
         numbers=numbers, checkpoints=dict(item.split("=", 1) for item in args.checkpoint), log=args.log,
-        limit=args.limit,
+        limit=args.limit, skip_detector_added=[s for s in args.skip_detector_added.split(",") if s],
+        drop_grounding_retry=args.drop_grounding_retry, drop_scene_follow_up=args.drop_scene_follow_up,
+        drop_detectors=[s for s in args.drop_detector.split(",") if s],
     )
     replay.out.mkdir(parents=True, exist_ok=True)
     handler = logging.FileHandler(replay.out / "replay.log", mode="w", encoding="utf-8")

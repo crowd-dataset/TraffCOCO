@@ -374,6 +374,30 @@ class Run(Harness):
                                                "STOPPED: no VLM server, nothing was run"])
         self.assertFalse((self.exp / "r1/run.log").exists())
 
+    def test_a_server_that_dies_while_starting_gets_new_starts(self):
+        fakes.write(self.state / "server_dies", "2")
+        fakes.write(self.log, "first start\n")
+        done = self.run_sh(self.exp, VLLM_RETRY_WAIT="0")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        news = [line for line in self.progress() if line.startswith("vLLM new start")]
+        self.assertEqual(len(news), 2)
+        self.assertFalse(any(line.startswith("STOP") for line in self.progress()))
+        self.assertEqual(self.progress()[-1], "vLLM stopped")
+        self.assertEqual(len(self.calls("new")), 3)
+        self.assertTrue(Path(f"{self.log}.try1").exists())
+
+    def test_a_server_that_keeps_dying_stops_after_the_last_new_start(self):
+        fakes.write(self.state / "server_dies", "9")
+        done = self.run_sh(self.exp, VLLM_RETRY_WAIT="0", VLLM_RETRIES="2")
+        self.assertEqual(done.returncode, 1)
+        lines = self.progress()
+        self.assertEqual(len([line for line in lines if line.startswith("vLLM new start")]), 2)
+        stopped = "STOPPED: no VLM server, nothing was run"
+        self.assertEqual([line for line in lines if line.startswith("STOP")], [stopped])
+        self.assertEqual(lines[-1], stopped)
+        self.assertEqual(len(self.calls("new")), 3)
+        self.assertFalse((self.exp / "r1/run.log").exists())
+
     def test_the_server_started_by_an_interrupted_start_is_still_ours(self):
         self.session(VLLM, "$7 1700000007")
         fakes.write(self.state / "server_up")

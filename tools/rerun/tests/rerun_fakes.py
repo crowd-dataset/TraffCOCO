@@ -45,6 +45,9 @@ case $cmd in
     echo "$n" > "$S/counter"
     echo "\\$$n 17000000$n" > "$S/sessions/$name"
     printf '%s' "$4" > "$S/new_$name.cmd"
+    # server_dies holds how many starts end before the server answers (as when the GPU memory is taken)
+    d=$(cat "$S/server_dies" 2>/dev/null || echo 0)
+    if [ "$d" -gt 0 ]; then echo $((d - 1)) > "$S/server_dies"; echo 1 > "$S/countdown_$name"; exit 0; fi
     [ -f "$S/server_never_up" ] || touch "$S/server_up"
     ;;
   kill-session)

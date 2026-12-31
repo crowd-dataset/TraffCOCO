@@ -1,4 +1,4 @@
-"""Tests of the split rules in tools/sampling/split.py (task A2, lists v1 and v2)."""
+"""Tests of the split rules in tools/sampling/split.py (lists v1 and v2)."""
 
 import hashlib
 import random
@@ -38,12 +38,49 @@ def test_v1_split_shares():
 
 
 def test_export_in_main_still_uses_the_same_rule():
-    # If this fails, the export's split changed: change split.py with it (task J2).
+    # If this fails, the export's split changed: change split.py with it.
     source = (ROOT / "main.py").read_text(encoding="utf-8")
-    body = source[source.index("def _split_for_image"):][:700]
+    body = source[source.index("def _split_for_image"):][:1200]
     for token in ("hashlib.sha256(", "int(digest[:8], 16) / 0x100000000", "bucket < 0.80", "bucket < 0.90"):
         assert token in body
+    # rule v2, used when sampler.gold_channels is set: main.py calls split_by_channel
+    assert "return split_by_channel(group, bucket, frame_locations, gold_channels)" in body
     assert S.VIDEO_FRAME_NAME_RE.pattern in source
+
+
+def test_export_split_by_channel_equals_split_of_video_v2(tmp_path):
+    from annotation_pipeline.pipeline.frame_location import FrameLocations, UNKNOWN_CHANNELS, split_by_channel
+
+    assert UNKNOWN_CHANNELS == S.UNKNOWN_CHANNELS
+    videos = video_ids(400, seed=5)
+    channels = [("UCheld" if i % 7 == 0 else "UCother%d" % (i % 3)) if i % 11 else "None"
+                for i in range(len(videos))]
+    (tmp_path / "mapping.csv").write_text(
+        "id,locality,country,continent,videos,time_of_day,start_time,end_time,channel\n"
+        + "".join(f'{i},X,Y,Z,"[{v}]","[[0]]","[[0]]","[[9]]","[{c}]"\n'
+                  for i, (v, c) in enumerate(zip(videos, channels))),
+        encoding="utf-8")
+    locations = FrameLocations(tmp_path / "mapping.csv")
+    held = {"UCheld"}
+    for video, channel in zip(videos, channels):
+        want = S.split_of_video_v2(video, channel, held)
+        assert split_by_channel(video, S.video_bucket(video), locations, held) == want
+
+
+def test_load_split_channels_fails_early(tmp_path):
+    from annotation_pipeline.pipeline.frame_location import load_split_channels
+
+    mapping = tmp_path / "mapping.csv"
+    mapping.write_text('id,videos,time_of_day,start_time,end_time\n1,"[abcdefghijk]","[[0]]","[[0]]","[[9]]"\n',
+                       encoding="utf-8")
+    with pytest.raises(FileNotFoundError):
+        load_split_channels(tmp_path / "missing.txt", mapping)
+    (tmp_path / "empty.txt").write_text("# none\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_split_channels(tmp_path / "empty.txt", mapping)
+    (tmp_path / "held.txt").write_text("UCheld\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_split_channels(tmp_path / "held.txt", mapping)
 
 
 @pytest.mark.parametrize("name, video", [

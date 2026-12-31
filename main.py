@@ -46,6 +46,7 @@ boundaries so large VLMs do not unnecessarily remain resident in GPU memory.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import sys
 from pathlib import Path
@@ -111,11 +112,12 @@ from annotation_pipeline.models.detection.detector_proposals import (
 )
 from annotation_pipeline.pipeline.detector_fusion import fuse_proposals
 from annotation_pipeline.models.ontology.ontology_v3 import load_ontology_v3
-from annotation_pipeline.pipeline.frame_location import FrameLocations
+from annotation_pipeline.pipeline.frame_location import FrameLocations, load_split_channels, split_by_channel
 from annotation_pipeline.pipeline.occupants import drop_vehicle_occupants, occupant_candidates
 from annotation_pipeline.pipeline.light_state import assign_light_states
 from annotation_pipeline.pipeline.signal_type import assign_signal_types
 from annotation_pipeline.pipeline.two_wheeler import assign_two_wheeler_types
+from annotation_pipeline.pipeline.vlm_usage import infer_as, write_usage
 from annotation_pipeline.models.segmentation.surface_segmenter import (
     SurfaceSegmenter,
     export_surface_coco,
@@ -2621,7 +2623,9 @@ def _run_semantic_gemma(
     try:
         recovery_prompt = SEMANTIC_RECOVERY_PROMPT
 
-        response = recovery_model.infer(
+        response = infer_as(
+            recovery_model,
+            "recovery",
             image_paths=[
                 image_path,
                 crop_path,
@@ -3827,6 +3831,32 @@ def _sign_hint(entry: dict) -> str:
     return looks[0] if isinstance(looks, list) and looks and isinstance(looks[0], str) else ""
 
 
+def _project_path(value):
+    """A path from the configuration: relative ones are inside the repository (the default names the trained
+    detector's weights so), whatever the working directory."""
+    if not value:
+        return value
+    path = Path(str(value)).expanduser()
+    return str(path if path.is_absolute() else Path(__file__).resolve().parent / path)
+
+
+def _protection_table(value) -> dict[str, float] | None:
+    """The detector-box protection scores per detector group: a dict, or the path of a JSON file holding one.
+
+    Empty or missing turns the protection off (the default)."""
+
+    if not value:
+        return None
+    if isinstance(value, dict):
+        return {str(k): float(v) for k, v in value.items()}
+    return _read_protection_file(str(value))
+
+
+@functools.lru_cache(maxsize=4)
+def _read_protection_file(path: str) -> dict[str, float]:
+    return {str(k): float(v) for k, v in json.loads(Path(path).read_text()).items()}
+
+
 def _run_conflict_check_safely(config, image_paths, detections_by_image) -> None:
     """Run conflict_check.py, then match rider labels to their vehicles."""
 
@@ -3890,6 +3920,38 @@ def _run_conflict_check_safely(config, image_paths, detections_by_image) -> None
     # lie inside a vehicle box (pipeline/occupants.py).
     if getattr(config.pipeline, "run_occupant_check", True):
         _drop_occupants(config, image_paths, detections_by_image)
+
+
+def _read_sign_texts(config, image_paths, detections_by_image) -> None:
+    """Read the text of every traffic-sign box (sign_text_read.py); a failure is logged and changes nothing."""
+
+    from annotation_pipeline.models.vlm.model_loader import create_scene_model
+    from annotation_pipeline.pipeline.sign_text_read import read_many, use_as_sign_text
+
+    groups = {e["class_name"]: e.get("super_category") or "" for e in _ontology_entries(config)}
+    out_dir = Path(config.paths.outputs) / "sign_text"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    model = None
+    try:
+        model = create_scene_model(config)
+        model.load()
+        frames = [(p.stem, p, detections_by_image.get(p.name, [])) for p in image_paths]
+        records = read_many(model, frames, groups, out_dir, config.pipeline.sign_text_min_side,
+                            config.pipeline.sign_text_parallel_questions)
+        for p in image_paths:
+            mine = [r for r in records if r["frame"] == p.stem]
+            (out_dir / f"{p.stem}.json").write_text(json.dumps(mine, indent=2), encoding="utf-8")
+        changed = sum(use_as_sign_text(detections_by_image.get(p.name, [])) for p in image_paths)
+        logger.info("Sign text read for {} traffic-sign box(es); the exported text changed for {}.", len(records),
+                    changed)
+    except Exception as exc:
+        logger.error("Sign text reading failed, boxes left unchanged: {}", exc)
+    finally:
+        if model is not None:
+            try:
+                model.unload()
+            except Exception:
+                pass
 
 
 def _drop_occupants(config, image_paths, detections_by_image) -> None:
@@ -4247,6 +4309,14 @@ def main() -> None:
 
     config = load_config()
 
+    # The export splits by held-out channel when sampler.gold_channels is set: check the list and the mapping
+    # now, not after hours of GPU work.
+    if getattr(config.sampler, "gold_channels", ""):
+        channels, _ = load_split_channels(
+            config.sampler.gold_channels, config.sampler.mapping or "mapping.csv", Path(__file__).resolve().parent
+        )
+        logger.info("Export split by held-out channel: {} channels in {}", len(channels), config.sampler.gold_channels)
+
     config.paths.ensure_output_dirs()
 
     logs(
@@ -4422,6 +4492,17 @@ def main() -> None:
 
     if not stage_is_at_or_after("surface_segmentation"):
         object.__setattr__(config.pipeline, "run_surface_segmentation", False)
+
+    # The model files this run will load must be there and be the pinned ones; stop now, not after hours.
+    from annotation_pipeline.pipeline.model_files import check_model_files
+
+    for line in check_model_files(
+        config,
+        Path(__file__).resolve().parent,
+        detector_runs=stage_is_at_or_after("annotation"),
+        grounding_runs=bool(config.pipeline.run_grounding),
+    ):
+        logger.info("Model file present: {}", line)
 
     # --start-stage final_output also suppresses dataset export until the
     # final output block has completed. The exporter remains enabled whenever
@@ -5192,11 +5273,24 @@ def main() -> None:
                 needs_grounding_retry = bool(
                     missing_grounding_objects
                     or len(final_detections) > RETRY_THRESHOLD
-                )
+                ) and getattr(config.pipeline, "grounding_retry", True)
 
                 # A run resumed with --start-stage annotation (or later)
                 # has no Locate Anything model loaded; keep the existing
                 # grounding instead of failing the image.
+                # A first pass that found nothing for any class is not
+                # retried: the retry would repeat the same prompt. This also
+                # keeps such frames exactly as they were when an empty
+                # grounding result stopped their annotation.
+                if needs_grounding_retry and getattr(
+                    annotation_engine, "last_frame_had_no_grounding", False
+                ):
+                    logger.info(
+                        "Locate Anything retry for '{}' skipped: the first "
+                        "pass found no box.",
+                        image_path.name,
+                    )
+                    needs_grounding_retry = False
                 if needs_grounding_retry and grounding_engine is None:
                     logger.warning(
                         "Locate Anything retry for '{}' skipped: grounding "
@@ -5633,6 +5727,11 @@ def main() -> None:
                 panoptic_max_side=proposal_settings.get("panoptic_max_side") or 1920,
                 panoptic_classes=proposal_settings.get("panoptic_classes"),
                 extra_groups=bool(proposal_settings.get("extra_groups", False)),
+                detectors=proposal_settings.get("detectors") or ("yolo", "panoptic"),
+                trained_weights=_project_path(proposal_settings.get("trained_weights")),
+                trained_image_size=proposal_settings.get("trained_image_size") or 1280,
+                trained_classes=proposal_settings.get("trained_classes"),
+                precomputed=proposal_settings.get("precomputed"),
             )
             proposals_by_image = proposal_engine.process_images(image_paths)
 
@@ -5658,6 +5757,8 @@ def main() -> None:
                     image_name=image_path.name,
                     check_lamps=proposal_engine.checks_lamp_heads,
                     image_size=image_size,
+                    more_groups=proposal_engine.more_groups,
+                    protect=_protection_table(proposal_settings.get("protect")),
                 )
                 final_detections_by_image[image_path.name] = fused
                 for key, value in counts.items():
@@ -6188,12 +6289,38 @@ def main() -> None:
             match = _VIDEO_FRAME_NAME_RE.match(stem)
             return match.group(1) if match else stem
 
+        # Where each CROWD frame was filmed (city, country, day/night) and
+        # its uploader channel, from mapping.csv; frames from other datasets get none.
+        frame_locations = None
+        mapping_path = Path(getattr(getattr(config, "sampler", None), "mapping", "") or "mapping.csv")
+        if not mapping_path.is_absolute() and not mapping_path.exists():
+            mapping_path = Path(__file__).resolve().parent / mapping_path
+        try:
+            frame_locations = FrameLocations(mapping_path)
+        except Exception as exc:
+            logger.warning("No frame locations ({}): {}", mapping_path, exc)
+
+        # Split by held-out uploader channel (rule v2 of tools/sampling/split.py,
+        # decided 2026-12-05) when ``sampler.gold_channels`` names the list:
+        # a video of a held-out channel is test, every other video train
+        # (hash below 0.9) or val. Without the list: the old 80/10/10 split.
+        gold_channels: set[str] | None = None
+        gold_channels_path = str(getattr(getattr(config, "sampler", None), "gold_channels", "") or "")
+        if gold_channels_path:
+            # Checked at start-up too (main), so a wrong path stops the run before its GPU work.
+            gold_channels, frame_locations = load_split_channels(
+                gold_channels_path, mapping_path, Path(__file__).resolve().parent
+            )
+            logger.info("Dataset export splits by held-out channel ({} channels)", len(gold_channels))
+
         def _split_for_image(image_name: str) -> str:
-            digest = hashlib.sha256(
-                _split_group_for_image(image_name).encode("utf-8")
-            ).hexdigest()
+            group = _split_group_for_image(image_name)
+            digest = hashlib.sha256(group.encode("utf-8")).hexdigest()
 
             bucket = int(digest[:8], 16) / 0x100000000
+
+            if gold_channels is not None:
+                return split_by_channel(group, bucket, frame_locations, gold_channels)
 
             if bucket < 0.80:
                 return "train"
@@ -6318,17 +6445,6 @@ def main() -> None:
                 key=lambda name: categories_by_name[name]["id"],
             )
         ]
-
-        # Where each CROWD frame was filmed (city, country, day/night), from
-        # mapping.csv; frames from other datasets get none.
-        frame_locations = None
-        mapping_path = Path(getattr(getattr(config, "sampler", None), "mapping", "") or "mapping.csv")
-        if not mapping_path.is_absolute() and not mapping_path.exists():
-            mapping_path = Path(__file__).resolve().parent / mapping_path
-        try:
-            frame_locations = FrameLocations(mapping_path)
-        except Exception as exc:
-            logger.warning("No frame locations ({}): {}", mapping_path, exc)
 
         # --------------------------------------------------------------
         # Create dataset records
@@ -6835,59 +6951,59 @@ def main() -> None:
                                 exc,
                             )
 
-                # --------------------------------------------------------------
-                # Dataset manifest
-                # --------------------------------------------------------------
-                split_counts = {
-                    split: len(coco_images_by_split[split])
-                    for split in split_names
-                }
-                split_annotation_counts = {
-                    split: len(coco_annotations_by_split[split])
-                    for split in split_names
-                }
+        # --------------------------------------------------------------
+        # Dataset manifest (written whether or not segmentation artifacts were exported)
+        # --------------------------------------------------------------
+        split_counts = {
+            split: len(coco_images_by_split[split])
+            for split in split_names
+        }
+        split_annotation_counts = {
+            split: len(coco_annotations_by_split[split])
+            for split in split_names
+        }
 
-                manifest = {
-                    "dataset": "TraffCOCO",
-                    "format_version": "1.0",
-                    "source_of_truth": "final_detections_by_image",
-                    "split_strategy": {
-                        "method": "stable_sha256",
-                        "train": 0.80,
-                        "val": 0.10,
-                        "test": 0.10,
-                    },
-                    "images": sum(split_counts.values()),
-                    "annotations": sum(split_annotation_counts.values()),
-                    "categories": len(coco_categories),
-                    "splits": {
-                        split: {
-                            "images": split_counts[split],
-                            "annotations": split_annotation_counts[split],
-                            "coco_annotations": str(
-                                coco_annotations_dir / f"instances_{split}.json"
-                            ),
-                            "coco_images": str(coco_images_root / split),
-                            "yolo_images": str(yolo_images_root / split),
-                            "yolo_labels": str(yolo_labels_root / split),
-                        }
-                        for split in split_names
-                    },
-                    "coco": {
-                        "directory": str(coco_dir),
-                        "images": str(coco_images_root),
-                        "annotations": str(coco_path),
-                        "per_image_annotations": str(coco_per_image_dir),
-                    },
-                    "yolo": {
-                        "directory": str(yolo_dir),
-                        "images": str(yolo_images_root),
-                        "labels": str(yolo_labels_root),
-                        "data_yaml": str(yolo_yaml_path),
-                    },
-                    "visualizations": str(final_visualizations_dir),
-                    "segmentation_results": str(segmentation_results_dir),
+        manifest = {
+            "dataset": "TraffCOCO",
+            "format_version": "1.0",
+            "source_of_truth": "final_detections_by_image",
+            "split_strategy": {
+                "method": "stable_sha256",
+                "train": 0.80,
+                "val": 0.10,
+                "test": 0.10,
+            },
+            "images": sum(split_counts.values()),
+            "annotations": sum(split_annotation_counts.values()),
+            "categories": len(coco_categories),
+            "splits": {
+                split: {
+                    "images": split_counts[split],
+                    "annotations": split_annotation_counts[split],
+                    "coco_annotations": str(
+                        coco_annotations_dir / f"instances_{split}.json"
+                    ),
+                    "coco_images": str(coco_images_root / split),
+                    "yolo_images": str(yolo_images_root / split),
+                    "yolo_labels": str(yolo_labels_root / split),
                 }
+                for split in split_names
+            },
+            "coco": {
+                "directory": str(coco_dir),
+                "images": str(coco_images_root),
+                "annotations": str(coco_path),
+                "per_image_annotations": str(coco_per_image_dir),
+            },
+            "yolo": {
+                "directory": str(yolo_dir),
+                "images": str(yolo_images_root),
+                "labels": str(yolo_labels_root),
+                "data_yaml": str(yolo_yaml_path),
+            },
+            "visualizations": str(final_visualizations_dir),
+            "segmentation_results": str(segmentation_results_dir),
+        }
 
 
         manifest_path = outputs_dir / "dataset_manifest.json"
@@ -6959,11 +7075,30 @@ def main() -> None:
                 final_detections_by_image,
             )
 
+            if getattr(config.pipeline, "read_sign_text", False):
+                _read_sign_texts(config, image_paths, final_detections_by_image)
+
             coco_path, yolo_yaml_path = export_final_datasets(
                 config=config,
                 image_paths=image_paths,
                 final_detections_by_image=final_detections_by_image,
             )
+
+            try:
+                from annotation_pipeline.pipeline.run_manifest import write_manifest
+
+                from annotation_pipeline.configs.settings import _DEFAULT_CONFIG_PATH
+
+                manifest_path = write_manifest(
+                    coco_path.parent, Path(__file__).resolve().parent, _DEFAULT_CONFIG_PATH,
+                    str(getattr(config.pipeline, "dataset_version", "") or ""),
+                )
+                logger.info("Run manifest -> {}", manifest_path)
+                usage_path = write_usage(coco_path.parent / "vlm_usage.json")
+                if usage_path:
+                    logger.info("VLM usage -> {}", usage_path)
+            except Exception as exc:  # the manifest must never cost the export
+                logger.warning("Run manifest not written: {}", exc)
 
             if load_surface_classes(config.paths.outputs):
                 surface_counts = export_surface_coco(

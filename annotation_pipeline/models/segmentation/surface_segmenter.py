@@ -246,7 +246,7 @@ def remove_barriers_on_flat_ground(
                 else None
             )
 
-            if not mask_path or not Path(mask_path).exists():
+            if not mask_path or not Path(mask_path).exists() or detection.get("detector_protected"):
                 kept.append(detection)
                 continue
 
@@ -377,7 +377,7 @@ def remove_unsupported_roadside(
         kept = []
         for detection in detections:
             reason = None
-            if isinstance(detection, dict):
+            if isinstance(detection, dict) and not detection.get("detector_protected"):
                 reason = roadside_unsupported(
                     detection.get("class_name") or detection.get("final_label"),
                     detection.get("bbox"),

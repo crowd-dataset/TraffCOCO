@@ -1,0 +1,797 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Gold labels</title>
+<style>
+  :root { --bg:#16181d; --panel:#1f2229; --line:#333844; --text:#e8e8ea; --dim:#9aa0ab; --hi:#ffd400;
+          --ok:#38c172; --bad:#ef5350; --uns:#b0b6c0; --add:#29c5f6; --ign:#c77dff; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+               font:14px/1.4 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  #top { height:40px; display:flex; align-items:center; gap:16px; padding:0 12px; background:var(--panel);
+         border-bottom:1px solid var(--line); white-space:nowrap; overflow:hidden; }
+  #top .grow { flex:1; }
+  #bar { width:160px; height:8px; background:#333; border-radius:4px; overflow:hidden; display:inline-block;
+         vertical-align:middle; }
+  #bar > div { height:100%; background:var(--ok); width:0; }
+  #save.bad { color:#fff; background:var(--bad); padding:2px 8px; border-radius:4px; }
+  #practice { background:#6a4cff; color:#fff; padding:2px 8px; border-radius:4px; display:none; }
+  #main { position:absolute; top:40px; bottom:0; left:0; right:0; display:flex; }
+  #left { flex:1; position:relative; overflow:hidden; background:#0d0e11; }
+  #cv { position:absolute; inset:0; width:100%; height:100%; cursor:grab; }
+  #cv.draw { cursor:crosshair; }
+  #right { width:390px; background:var(--panel); border-left:1px solid var(--line); padding:10px; overflow-y:auto; }
+  #crop { width:370px; height:280px; background:#0d0e11; border:1px solid var(--line); display:block; }
+  .where { color:var(--dim); margin:6px 0 2px; }
+  .kind { font-size:20px; font-weight:600; margin:2px 0; }
+  .cls { font-size:16px; color:var(--hi); }
+  .hint { color:var(--dim); margin:4px 0 8px; }
+  .verdict { font-size:16px; margin:6px 0; }
+  .v-right, .v-group { color:var(--ok); } .v-wrong { color:var(--bad); } .v-unsure { color:var(--uns); }
+  .keys { color:var(--dim); font-size:12px; margin-top:8px; }
+  kbd { background:#2c313b; border:1px solid #454b57; border-radius:3px; padding:0 5px; font:12px monospace;
+        color:var(--text); }
+  #panel { margin-top:8px; border-top:1px solid var(--line); padding-top:8px; }
+  .opt { display:block; padding:3px 6px; margin:2px 0; border-radius:4px; cursor:pointer; }
+  .opt:hover { background:#2c313b; }
+  .opt.sel { background:#34405a; }
+  .msg { padding:8px; border-radius:4px; background:#3a2f12; color:#ffe9a8; margin:6px 0; }
+  .list div { padding:2px 4px; cursor:pointer; } .list div.sel { background:#34405a; }
+  input[type=text] { width:100%; padding:6px; font-size:15px; background:#111; color:var(--text);
+                     border:1px solid #555; border-radius:4px; }
+  .overlay { position:fixed; inset:0; background:rgba(0,0,0,.82); display:none; z-index:10; overflow:auto; }
+  .overlay .box { max-width:900px; margin:40px auto; background:var(--panel); padding:20px 28px; border-radius:8px; }
+  .overlay h2 { margin-top:0; }
+  .cols { display:flex; gap:32px; } .cols > div { flex:1; }
+  table.k td { padding:2px 8px 2px 0; vertical-align:top; }
+  #start { position:fixed; inset:0; background:var(--bg); display:none; z-index:5; padding:60px; }
+  #start button { font-size:16px; padding:10px 18px; margin:6px 0; display:block; min-width:340px; text-align:left;
+                  background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px;
+                  cursor:pointer; }
+</style>
+</head>
+<body>
+<div id="top">
+  <b id="packname">Gold labels</b><span id="practice">PRACTICE, never gold</span>
+  <span id="who"></span>
+  <span><span id="bar"><div></div></span> <span id="prog"></span></span>
+  <span id="eta"></span>
+  <span class="grow"></span>
+  <span id="save"></span>
+  <span><kbd>?</kbd> keys and rules</span>
+</div>
+<div id="main">
+  <div id="left"><canvas id="cv"></canvas></div>
+  <div id="right">
+    <canvas id="crop" width="740" height="560"></canvas>
+    <div id="info"></div>
+    <div id="panel"></div>
+  </div>
+</div>
+<div id="help" class="overlay"><div class="box">
+  <h2>Keys</h2>
+  <div class="cols"><div>
+  <table class="k">
+    <tr><td><kbd>1</kbd></td><td>right: a real object of this kind and class, one object, most of it covered</td></tr>
+    <tr><td><kbd>2</kbd></td><td>group: right kind, wrong fine class (then give the right type)</td></tr>
+    <tr><td><kbd>3</kbd></td><td>wrong: not this kind, several objects, mostly background, or a duplicate</td></tr>
+    <tr><td><kbd>4</kbd></td><td>unsure: you cannot make out what it is</td></tr>
+    <tr><td><kbd>b</kbd></td><td>back of a sign (becomes an ignore region)</td></tr>
+    <tr><td><kbd>k</kbd></td><td>set the true kind (a wrong box on a real object)</td></tr>
+    <tr><td><kbd>a</kbd> / <kbd>o</kbd></td><td>attributes: the required ones / all, optional too</td></tr>
+    <tr><td><kbd>e</kbd></td><td>edit the box: drag corners or edges, arrows move, <kbd>r</kbd> back to the proposal, <kbd>Enter</kbd> keep</td></tr>
+    <tr><td><kbd>n</kbd></td><td>new box: drag it, <kbd>Enter</kbd>, then its kind</td></tr>
+    <tr><td><kbd>i</kbd></td><td>ignore region: drag it, <kbd>Enter</kbd>, kind and reason</td></tr>
+    <tr><td><kbd>m</kbd></td><td>note on the item (or the frame)</td></tr>
+    <tr><td><kbd>z</kbd></td><td>undo</td></tr>
+  </table></div><div><table class="k">
+    <tr><td><kbd>&larr;</kbd> <kbd>&rarr;</kbd></td><td>previous / next item</td></tr>
+    <tr><td><kbd>&uarr;</kbd> <kbd>&darr;</kbd></td><td>previous / next frame</td></tr>
+    <tr><td><kbd>Enter</kbd></td><td>next; on "anything missed?": frame done</td></tr>
+    <tr><td><kbd>q</kbd> / <kbd>f</kbd></td><td>next quarter at 2x zoom / whole frame</td></tr>
+    <tr><td>wheel, drag</td><td>zoom, pan; <kbd>+</kbd> <kbd>-</kbd> zoom</td></tr>
+    <tr><td><kbd>Tab</kbd></td><td>on "anything missed?": select an added box or region</td></tr>
+    <tr><td><kbd>Delete</kbd></td><td>remove the selected added box or region</td></tr>
+    <tr><td><kbd>d</kbd></td><td>skip this frame as disturbing (press twice)</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>close a form or cancel drawing</td></tr>
+  </table></div></div>
+  <h2>The rules that decide most cases</h2>
+  <ol>
+    <li>Judge what you see in this frame. Zoom in on small objects. Some boxes are wrong on purpose.</li>
+    <li>Ask in order: sign back? can you tell what it is? a real object of the 18 kinds? one object, mostly covered, less than half background? a better box on it already? the proposed kind? the fine class?</li>
+    <li>Never an object: video overlays, the camera car, pictures, reflections, people inside vehicles, number plates, lane lines, buildings and poles.</li>
+    <li>A general class (car, person, traffic sign) is right for any object of that kind.</li>
+    <li>Unsure only for sign backs and objects you cannot make out. For a type you cannot see, answer cannot_tell.</li>
+    <li>Fix a box only when more than a tenth of the object is outside it or more than a fifth of it is empty. Visible part only; riders without their vehicle; signs without posts; streetlights whole.</li>
+    <li>A wrong box on a real object: set its true kind (k), and redraw it (e) if it covered the object badly.</li>
+    <li>Then add every missed object of at least 16 px (n), and draw ignore regions (i) over crowds, rows you cannot separate and sign backs. Text only on traffic signs; never read a number plate.</li>
+  </ol>
+  <p>The full guideline settles every other case. Press <kbd>?</kbd> or <kbd>Esc</kbd> to close.</p>
+</div></div>
+<div id="start"></div>
+<script>
+"use strict";
+const LETTERS = "abcdefghijklmnopqrstuvwxy";
+const OPTKEYS = "1234567890abcdefghijklmnopqrstuvwxy";
+const VERDICTS = { "1": "right", "2": "group", "3": "wrong", "4": "unsure" };
+const IDLE = 60;
+let PACK = null, NAME = null, A = null, ITEMS = {}, KINDS = [];
+let fi = 0, ii = 0, stage = "items", mode = "normal";
+let undo = [], dirty = false, saveTimer = null, lastSaved = null, saving = false, saveFailed = false;
+let img = new Image(), imgReady = false, view = { s: 1, ox: 0, oy: 0 }, quarter = -1;
+let form = null, picker = null, edit = null, sel = null, message = "", lastAct = Date.now();
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+const crop = document.getElementById("crop"), cctx = crop.getContext("2d");
+
+// ---------- data helpers ----------
+function frame() { return PACK.frames[fi]; }
+function fstate(f) { const k = (f || frame()).frame; return (A.frames[k] = A.frames[k] || {}); }
+function fpeek() { return A.frames[frame().frame] || {}; }
+function itemIds(f) { return (f || frame()).items; }
+function item() { return stage === "items" ? ITEMS[itemIds()[ii]] : null; }
+function ans(id) { return (A.items[id] = A.items[id] || {}); }
+function peek(id) { return A.items[id] || {}; }
+function kindOf(id) { return peek(id).kind || ITEMS[id].proposed_kind; }
+function box(id) { return peek(id).bbox_final || ITEMS[id].bbox; }
+function words(s) { return String(s || "").replace(/_/g, " "); }
+function fieldsFor(kind, verdict, attrs, all) {
+  return (PACK.attributes[kind] || []).filter(f => {
+    if (f.when && String((attrs || {})[f.when[0]]) !== f.when[1]) return false;
+    if (all) return true;
+    return f.need === "always" || (f.need === "group" && verdict === "group");
+  });
+}
+function missing(kind, verdict, attrs) {
+  return fieldsFor(kind, verdict, attrs, false).filter(f => attrs[f.key] === undefined || attrs[f.key] === "");
+}
+// What still needs an answer on an item: null when complete.
+function itemProblem(id) {
+  const a = A.items[id];
+  if (!a || !a.verdict) return "no verdict";
+  if (a.verdict === "right" || a.verdict === "group") {
+    if (missing(kindOf(id), a.verdict, a.attributes || {}).length) return "attributes missing";
+  }
+  if (a.verdict === "wrong" && a.kind && a.kind !== ITEMS[id].proposed_kind) {
+    if (missing(a.kind, "right", a.attributes || {}).length) return "attributes missing";
+  }
+  return null;
+}
+function addedOf(f) { return A.added.filter(x => x.frame === (f || frame()).frame); }
+function ignoreOf(f) { return A.ignore.filter(x => x.frame === (f || frame()).frame); }
+function frameDone(f) { const s = A.frames[f.frame]; return !!(s && (s.done || s.skipped)); }
+
+// ---------- timing (idle gaps over 60 s are not counted) ----------
+function activity() {
+  const now = Date.now(), dt = (now - lastAct) / 1000;
+  lastAct = now;
+  if (!A || !PACK || dt > IDLE || dt <= 0) return;
+  const f = frame().frame, t = A.timing;
+  t.frames[f] = (t.frames[f] || 0) + dt;
+  const it = item();
+  if (it && mode !== "help") t.items[it.id] = (t.items[it.id] || 0) + dt;
+  else t.missed[f] = (t.missed[f] || 0) + dt;
+  dirty = true;
+}
+["keydown", "mousedown", "wheel"].forEach(e => window.addEventListener(e, activity, true));
+let moveTick = 0;
+window.addEventListener("mousemove", () => { const n = Date.now(); if (n - moveTick > 2000) { moveTick = n; activity(); } }, true);
+
+// ---------- saving ----------
+function payload() {
+  A.cursor = { fi, ii, stage };
+  return JSON.stringify(A);
+}
+function scheduleSave(now) {
+  dirty = true;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(save, now ? 0 : 250);
+}
+async function save() {
+  if (saving) { scheduleSave(); return; }
+  saving = true; dirty = false;
+  try {
+    const r = await fetch("/api/state/" + encodeURIComponent(NAME), { method: "POST", body: payload(),
+      headers: { "Content-Type": "application/json" }, credentials: "same-origin" });
+    if (!r.ok) throw new Error(r.status);
+    lastSaved = new Date(); saveFailed = false;
+  } catch (e) {
+    saveFailed = true; dirty = true;
+    setTimeout(() => { if (dirty) scheduleSave(true); }, 5000);
+  }
+  saving = false;
+  topbar();
+}
+setInterval(() => { if (dirty && !saving && PACK) save(); }, 15000);
+window.addEventListener("pagehide", () => { if (PACK && navigator.sendBeacon) {
+  navigator.sendBeacon("/api/state/" + encodeURIComponent(NAME), new Blob([payload()], { type: "application/json" })); } });
+
+function snapshot() {
+  undo.push(JSON.stringify({ frames: A.frames, items: A.items, added: A.added, ignore: A.ignore, fi, ii, stage }));
+  if (undo.length > 300) undo.shift();
+}
+function doUndo() {
+  if (!undo.length) { message = "Nothing to undo."; return; }
+  const s = JSON.parse(undo.pop());
+  Object.assign(A, { frames: s.frames, items: s.items, added: s.added, ignore: s.ignore });
+  if (s.fi !== fi) loadFrame(s.fi);
+  ii = s.ii; stage = s.stage; mode = "normal"; form = picker = edit = null;
+  message = "Undone."; scheduleSave(true);
+}
+
+// ---------- start ----------
+async function start() {
+  const r = await fetch("/api/packs", { credentials: "same-origin" });
+  if (!r.ok) { document.body.textContent = "Not available."; return; }
+  const info = await r.json();
+  const want = decodeURIComponent(location.hash.slice(1));
+  const packs = info.packs;
+  if (packs.length === 1 || packs.some(p => p.name === want)) return openPack(want || packs[0].name, info.annotator);
+  const el = document.getElementById("start");
+  el.style.display = "block";
+  el.innerHTML = "<h2>Choose a set</h2>";
+  packs.forEach(p => {
+    const b = document.createElement("button");
+    b.textContent = `${p.practice ? "Practice: " : ""}${p.name} (${p.done} of ${p.frames} frames done)`;
+    b.onclick = () => { location.hash = p.name; el.style.display = "none"; openPack(p.name, info.annotator); };
+    el.appendChild(b);
+  });
+}
+async function openPack(name, annotator) {
+  NAME = name;
+  const [p, s] = await Promise.all([
+    fetch("/api/pack/" + encodeURIComponent(name), { credentials: "same-origin" }).then(r => r.json()),
+    fetch("/api/state/" + encodeURIComponent(name), { credentials: "same-origin" }).then(r => r.json())]);
+  PACK = p; KINDS = Object.keys(p.kinds);
+  p.items.forEach(it => { ITEMS[it.id] = it; });
+  A = Object.assign({ version: 1, pack: name, frames: {}, items: {}, added: [], ignore: [], next_uid: 1,
+                      timing: { items: {}, frames: {}, missed: {} } }, s);
+  A.timing = Object.assign({ items: {}, frames: {}, missed: {} }, A.timing || {});
+  document.getElementById("packname").textContent = name;
+  document.getElementById("who").textContent = "annotator " + annotator;
+  document.getElementById("practice").style.display = p.practice ? "inline" : "none";
+  const c = A.cursor;
+  if (c && c.fi < p.frames.length) { loadFrame(c.fi); ii = Math.min(c.ii, Math.max(0, itemIds().length - 1)); stage = c.stage; }
+  else loadFrame(0);
+  if (!itemIds().length) stage = "missed";
+  lastAct = Date.now();
+  render();
+}
+
+// ---------- frames and view ----------
+function loadFrame(k) {
+  fi = Math.max(0, Math.min(PACK.frames.length - 1, k));
+  ii = 0; stage = itemIds().length ? "items" : "missed"; quarter = -1; sel = null;
+  imgReady = false;
+  img = new Image();
+  img.onload = () => { imgReady = true; fit(); render(); };
+  img.src = "/img/" + encodeURIComponent(NAME) + "/" + encodeURIComponent(frame().file);
+  const nxt = PACK.frames[fi + 1];
+  if (nxt) { const pre = new Image(); pre.src = "/img/" + encodeURIComponent(NAME) + "/" + encodeURIComponent(nxt.file); }
+}
+function size() {
+  const r = cv.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(r.width * d) || cv.height !== Math.round(r.height * d)) {
+    cv.width = Math.round(r.width * d); cv.height = Math.round(r.height * d);
+  }
+  return d;
+}
+function fit() {
+  size();
+  const W = img.naturalWidth || 1, H = img.naturalHeight || 1;
+  const s = Math.min(cv.width / W, cv.height / H);
+  view = { s, ox: (cv.width - W * s) / 2, oy: (cv.height - H * s) / 2 };
+  quarter = -1;
+}
+function showQuarter() {
+  quarter = (quarter + 1) % 4;
+  const W = img.naturalWidth, H = img.naturalHeight;
+  const qx = (quarter % 2) * W / 2, qy = Math.floor(quarter / 2) * H / 2;
+  const s = Math.min(cv.width / (W / 2), cv.height / (H / 2));
+  view = { s, ox: -qx * s + (cv.width - W / 2 * s) / 2, oy: -qy * s + (cv.height - H / 2 * s) / 2 };
+  message = `Quarter ${quarter + 1} of 4 at 2x zoom. q: next quarter, f: whole frame.`;
+}
+function keepVisible(b) {
+  if (!b) return;
+  const x1 = b[0] * view.s + view.ox, y1 = b[1] * view.s + view.oy, x2 = b[2] * view.s + view.ox, y2 = b[3] * view.s + view.oy;
+  if (x1 < 0 || y1 < 0 || x2 > cv.width || y2 > cv.height) {
+    view.ox += cv.width / 2 - (x1 + x2) / 2; view.oy += cv.height / 2 - (y1 + y2) / 2;
+  }
+}
+function toImg(e) {
+  const r = cv.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+  return [((e.clientX - r.left) * d - view.ox) / view.s, ((e.clientY - r.top) * d - view.oy) / view.s];
+}
+function zoomAt(px, py, f) {
+  view.ox = px - (px - view.ox) * f; view.oy = py - (py - view.oy) * f; view.s *= f;
+}
+
+// ---------- drawing ----------
+function strokeBox(c, b, color, w, dash, alpha) {
+  c.save(); c.globalAlpha = alpha; c.strokeStyle = color; c.lineWidth = w; c.setLineDash(dash || []);
+  c.strokeRect(b[0] * view.s + view.ox, b[1] * view.s + view.oy, (b[2] - b[0]) * view.s, (b[3] - b[1]) * view.s);
+  c.restore();
+}
+function verdictColor(v) {
+  return v === "right" || v === "group" ? "#38c172" : v === "wrong" ? "#ef5350" : v === "unsure" ? "#b0b6c0" : "#ffffff";
+}
+function drawMain() {
+  const d = size();
+  ctx.fillStyle = "#0d0e11"; ctx.fillRect(0, 0, cv.width, cv.height);
+  if (mode === "confirm-skip") return;
+  if (!imgReady) { ctx.fillStyle = "#888"; ctx.font = `${14 * d}px sans-serif`; ctx.fillText("loading the frame...", 20, 30 * d); return; }
+  ctx.imageSmoothingEnabled = view.s < 2;
+  ctx.drawImage(img, view.ox, view.oy, img.naturalWidth * view.s, img.naturalHeight * view.s);
+  const cur = item();
+  itemIds().forEach(id => {
+    if (cur && id === cur.id) return;
+    const v = (A.items[id] || {}).verdict;
+    if (stage === "items") strokeBox(ctx, box(id), "#ffffff", 1 * d, [], 0.35);
+    else strokeBox(ctx, box(id), verdictColor(v), 1.5 * d, v === "unsure" ? [4 * d, 3 * d] : [], v ? 0.9 : 0.5);
+  });
+  addedOf().forEach(x => strokeBox(ctx, x.bbox, "#29c5f6", (sel && sel.uid === x.uid ? 3 : 1.5) * d, [], 0.95));
+  ignoreOf().forEach(x => strokeBox(ctx, x.bbox, "#c77dff", (sel && sel.uid === x.uid ? 3 : 1.5) * d, [6 * d, 4 * d], 0.95));
+  if (cur && !edit) {
+    if (peek(cur.id).bbox_final) strokeBox(ctx, cur.bbox, "#ffd400", 1 * d, [3 * d, 3 * d], 0.7);
+    strokeBox(ctx, box(cur.id), "#ffd400", 3 * d, [], 1);
+  }
+  if (edit && edit.b) {
+    strokeBox(ctx, edit.b, edit.kind === "ignore" ? "#c77dff" : "#29c5f6", 2.5 * d, [], 1);
+    if (edit.kind === "edit") handles(edit.b).forEach(h => {
+      ctx.fillStyle = "#29c5f6";
+      ctx.fillRect(h[0] * view.s + view.ox - 4 * d, h[1] * view.s + view.oy - 4 * d, 8 * d, 8 * d);
+    });
+  }
+}
+function drawCrop() {
+  cctx.fillStyle = "#0d0e11"; cctx.fillRect(0, 0, crop.width, crop.height);
+  let b = null;
+  const cur = item();
+  if (edit && edit.b) b = edit.b; else if (cur) b = box(cur.id);
+  else if (sel) b = (sel.list === "added" ? A.added : A.ignore).find(x => x.uid === sel.uid)?.bbox;
+  if (!b || !imgReady || mode === "confirm-skip") {
+    cctx.fillStyle = "#666"; cctx.font = "22px sans-serif";
+    cctx.fillText(stage === "missed" ? "Anything missed?" : "", 20, 40); return;
+  }
+  const w = b[2] - b[0], h = b[3] - b[1];
+  const side = Math.max(Math.max(w, h) * 1.8, 100);
+  const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2;
+  const sw = side * crop.width / crop.height, sh = side;
+  const s = Math.min(crop.width / sw, crop.height / sh);
+  const sx = cx - sw / 2, sy = cy - sh / 2;
+  cctx.imageSmoothingEnabled = true;
+  cctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw * s, sh * s);
+  cctx.strokeStyle = "#ffd400"; cctx.lineWidth = 3;
+  cctx.strokeRect((b[0] - sx) * s, (b[1] - sy) * s, w * s, h * s);
+}
+
+// ---------- side panel ----------
+function attrText(attrs) {
+  const parts = Object.entries(attrs || {}).filter(([k, v]) => v !== "" && v !== undefined && k !== "back")
+    .map(([k, v]) => `${words(k)}: ${words(v)}`);
+  return parts.length ? parts.join(" · ") : "";
+}
+function infoHtml() {
+  const f = frame(), n = itemIds().length;
+  let h = `<div class="where">Frame ${fi + 1} of ${PACK.frames.length}${f.country ? " · " + esc(f.country) : ""}` +
+          (stage === "items" ? ` · item ${ii + 1} of ${n}` : "") +
+          (fpeek().done ? " · <b>frame done</b>" : "") + (fpeek().skipped ? " · skipped" : "") + "</div>";
+  const it = item();
+  if (it) {
+    const a = peek(it.id);
+    h += `<div class="kind">${esc(it.proposed_kind)}</div><div class="cls">${esc(it.class_words)}</div>` +
+         `<div class="hint">${esc(it.hint || "")}</div>`;
+    h += a.verdict ? `<div class="verdict v-${a.verdict}">Your verdict: <b>${a.verdict}</b>${a.back ? " (sign back)" : ""}</div>`
+                   : `<div class="verdict" style="color:var(--dim)">No verdict yet</div>`;
+    if (a.kind && a.kind !== it.proposed_kind) h += `<div>True kind: <b>${esc(a.kind)}</b></div>`;
+    if (a.bbox_final) h += `<div>Box fixed</div>`;
+    const at = attrText(a.attributes);
+    if (at) h += `<div>${esc(at)}</div>`;
+    if (a.note) h += `<div>Note: ${esc(a.note)}</div>`;
+    const p = a.verdict ? itemProblem(it.id) : null;
+    if (p) h += `<div class="msg">${p}: press <kbd>a</kbd></div>`;
+    h += `<div class="keys"><kbd>1</kbd> right <kbd>2</kbd> group <kbd>3</kbd> wrong <kbd>4</kbd> unsure <kbd>b</kbd> sign back ` +
+         `<kbd>k</kbd> kind <kbd>e</kbd> box <kbd>a</kbd> attributes <kbd>m</kbd> note <kbd>z</kbd> undo</div>`;
+  } else if (stage === "missed") {
+    h += `<div class="kind">${n ? "Anything missed?" : "Box every object yourself"}</div>` +
+         `<div class="hint">Add every object of the 18 kinds of at least 16 px that has no box (<kbd>n</kbd>), and draw ` +
+         `ignore regions over crowds, rows you cannot separate and sign backs (<kbd>i</kbd>). Look at the four quarters ` +
+         `at 2x zoom (<kbd>q</kbd>). Then <kbd>Enter</kbd>: frame done.</div>`;
+    const add = addedOf(), ign = ignoreOf();
+    h += `<div><b>Added</b> (${add.length})</div><div class="list">` + add.map(x =>
+      `<div data-uid="${x.uid}" data-list="added" class="${sel && sel.uid === x.uid ? "sel" : ""}">${esc(x.kind)}` +
+      `${attrText(x.attributes) ? " · " + esc(attrText(x.attributes)) : ""}` +
+      `${missing(x.kind, "right", x.attributes || {}).length ? ' <span style="color:#ffb74d">(attributes missing)</span>' : ""}</div>`).join("") + "</div>";
+    h += `<div><b>Ignore regions</b> (${ign.length})</div><div class="list">` + ign.map(x =>
+      `<div data-uid="${x.uid}" data-list="ignore" class="${sel && sel.uid === x.uid ? "sel" : ""}">${esc(x.kind)} · ${esc(x.why)}</div>`).join("") + "</div>";
+    if (fpeek().note) h += `<div>Note: ${esc(fstate().note)}</div>`;
+    h += `<div class="keys"><kbd>n</kbd> new box <kbd>i</kbd> ignore region <kbd>Tab</kbd> select <kbd>e</kbd> edit ` +
+         `<kbd>k</kbd> kind <kbd>a</kbd> attributes <kbd>Delete</kbd> remove <kbd>&larr;</kbd> back to the items ` +
+         `<kbd>Enter</kbd> frame done</div>`;
+  }
+  return h;
+}
+function panelHtml() {
+  let h = message ? `<div class="msg">${esc(message)}</div>` : "";
+  if (mode === "attrs" && form) {
+    const f = form.fields[form.k];
+    h += `<div><b>${esc(words(f.label))}</b> <span style="color:var(--dim)">(${form.k + 1} of ${form.fields.length}` +
+         `${f.need === "optional" ? ", optional" : ""})</span></div>`;
+    const cur = form.attrs[f.key];
+    if (f.type === "choice") {
+      h += f.options.map((o, j) => `<span class="opt ${String(cur) === o ? "sel" : ""}" data-opt="${j}"><kbd>${OPTKEYS[j]}</kbd> ${esc(words(o))}</span>`).join("");
+      h += `<div class="keys"><kbd>Enter</kbd> keep and go on · <kbd>Backspace</kbd> clear · <kbd>Esc</kbd> close</div>`;
+    } else {
+      h += `<input type="text" id="tf" value="${esc(cur === undefined ? "" : cur)}" autocomplete="off" spellcheck="false">` +
+           `<div class="keys"><kbd>Enter</kbd> keep and go on · <kbd>Esc</kbd> close</div>`;
+    }
+  } else if (mode === "kind" && picker) {
+    h += `<div><b>${esc(picker.title)}</b></div>` + KINDS.map((k, j) =>
+      `<span class="opt" data-kind="${j}"><kbd>${LETTERS[j]}</kbd> ${esc(k)}</span>`).join("") +
+      `<div class="keys"><kbd>Esc</kbd> cancel</div>`;
+  } else if (mode === "why" && picker) {
+    h += `<div><b>Why is this region ignored?</b></div>` + PACK.ignore_reasons.map((r, j) =>
+      `<span class="opt" data-why="${j}"><kbd>${j + 1}</kbd> ${esc(r)}</span>`).join("");
+  } else if (mode === "note") {
+    h += `<div><b>Note</b></div><input type="text" id="tf" value="${esc(form.value || "")}" autocomplete="off">` +
+         `<div class="keys"><kbd>Enter</kbd> keep · <kbd>Esc</kbd> cancel</div>`;
+  } else if (mode === "edit" || mode === "draw") {
+    h += `<div class="msg">${mode === "edit" ? "Edit the box: drag a corner, an edge or the inside; or drag a new box." :
+          "Drag the box on the frame."} Arrows move it (Shift: 10 px). <kbd>Enter</kbd> keep · <kbd>Esc</kbd> cancel` +
+          `${mode === "edit" && edit.item ? " · <kbd>r</kbd> back to the proposed box" : ""}</div>`;
+  } else if (mode === "confirm-skip") {
+    h += `<div class="msg">Skip this frame as disturbing? It leaves your set; no reason is asked. ` +
+         `<kbd>d</kbd> again to skip, <kbd>Esc</kbd> to go back.</div>`;
+  }
+  return h;
+}
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function topbar() {
+  if (!PACK) return;
+  const done = PACK.frames.filter(frameDone).length, total = PACK.frames.length;
+  document.querySelector("#bar > div").style.width = (100 * done / total) + "%";
+  const judged = PACK.items.filter(it => (A.items[it.id] || {}).verdict).length;
+  document.getElementById("prog").textContent = `${done} of ${total} frames · ${judged} of ${PACK.items.length} boxes judged`;
+  const doneFrames = PACK.frames.filter(f => A.frames[f.frame] && A.frames[f.frame].done);
+  let eta = "";
+  if (doneFrames.length) {
+    const sec = doneFrames.reduce((s, f) => s + (A.timing.frames[f.frame] || 0), 0) / doneFrames.length;
+    const left = Math.round(sec * (total - done) / 60);
+    eta = `${(sec / 60).toFixed(1)} min a frame · about ${left >= 60 ? Math.floor(left / 60) + " h " : ""}${left % 60} min left`;
+  }
+  document.getElementById("eta").textContent = eta;
+  const sv = document.getElementById("save");
+  sv.className = saveFailed ? "bad" : "";
+  sv.textContent = saveFailed ? "NOT SAVED: retrying (keep this tab open)" :
+                   lastSaved ? "saved " + lastSaved.toLocaleTimeString() : "";
+}
+function render() {
+  if (!PACK) return;
+  drawMain(); drawCrop();
+  document.getElementById("info").innerHTML = infoHtml();
+  document.getElementById("panel").innerHTML = panelHtml();
+  topbar();
+  cv.classList.toggle("draw", mode === "draw" || mode === "edit");
+  const tf = document.getElementById("tf");
+  if (tf) { tf.focus(); tf.setSelectionRange(tf.value.length, tf.value.length); }
+}
+
+// ---------- actions ----------
+function next() {
+  if (stage === "items" && ii < itemIds().length - 1) ii++;
+  else if (stage === "items") { stage = "missed"; sel = null; }
+  else message = "Press Enter when the frame is done.";
+  const it = item(); if (it) keepVisible(box(it.id));
+}
+function prev() {
+  if (stage === "missed" && itemIds().length) { stage = "items"; ii = itemIds().length - 1; }
+  else if (stage === "items" && ii > 0) ii--;
+  const it = item(); if (it) keepVisible(box(it.id));
+}
+function gotoFrame(k) { if (k >= 0 && k < PACK.frames.length) { loadFrame(k); A.cursor = { fi, ii, stage }; scheduleSave(); } }
+function nextOpenFrame() {
+  for (let k = 1; k <= PACK.frames.length; k++) {
+    const j = (fi + k) % PACK.frames.length;
+    if (!frameDone(PACK.frames[j])) return j;
+  }
+  return -1;
+}
+function setVerdict(v) {
+  const it = item(); if (!it) return;
+  snapshot();
+  const a = ans(it.id);
+  a.verdict = v;
+  if (v !== "unsure") delete a.back;
+  if (v === "right" || v === "group") {
+    if (a.kind && a.kind !== it.proposed_kind && v === "right") delete a.kind;
+    a.attributes = a.attributes || {};
+    const need = missing(kindOf(it.id), v, a.attributes);
+    scheduleSave();
+    if (need.length) return openForm({ item: it.id }, kindOf(it.id), v, false, true);
+  }
+  scheduleSave();
+  next();
+}
+function signBack() {
+  const it = item(); if (!it) return;
+  snapshot();
+  Object.assign(ans(it.id), { verdict: "unsure", back: true, kind: "traffic sign" });
+  scheduleSave(); next();
+}
+function targetAttrs(t) {
+  if (t.item) { const a = ans(t.item); return (a.attributes = a.attributes || {}); }
+  const x = (t.list === "added" ? A.added : A.ignore).find(y => y.uid === t.uid);
+  return (x.attributes = x.attributes || {});
+}
+function openForm(target, kind, verdict, all, advance) {
+  const attrs = targetAttrs(target);
+  const fields = fieldsFor(kind, verdict, attrs, all);
+  if (!fields.length) { message = `No attributes for ${kind}.`; if (advance) next(); return; }
+  form = { target, kind, verdict, all, advance, attrs, fields, k: 0 };
+  mode = "attrs";
+}
+function formStep(delta) {
+  // Re-evaluate the fields (a "when" field appears once its condition holds).
+  form.fields = fieldsFor(form.kind, form.verdict, form.attrs, form.all);
+  form.k += delta;
+  if (form.k >= form.fields.length) {
+    const adv = form.advance; mode = "normal"; form = null;
+    if (adv) next();
+  }
+}
+function setAttr(key, value) {
+  snapshot();
+  if (value === "") delete form.attrs[key]; else form.attrs[key] = value;
+  if (key === "has_text" && value === "false") { delete form.attrs.text; delete form.attrs.language; }
+  scheduleSave();
+}
+function openKind(title, done) { picker = { title, done }; mode = "kind"; }
+function startDraw(kind) {
+  edit = { kind, b: null, drag: null }; mode = "draw";
+  message = kind === "ignore" ? "Drag the ignore region." : "Drag the new box.";
+}
+function startEdit() {
+  const it = item();
+  if (it) { edit = { kind: "edit", item: it.id, b: box(it.id).slice(), drag: null }; mode = "edit"; return; }
+  if (sel) {
+    const x = (sel.list === "added" ? A.added : A.ignore).find(y => y.uid === sel.uid);
+    if (x) { edit = { kind: "edit", ref: sel, b: x.bbox.slice(), drag: null }; mode = "edit"; return; }
+  }
+  message = "Nothing selected to edit.";
+}
+function finishEdit() {
+  const b = edit.b && edit.b.map(v => Math.round(v * 10) / 10);
+  if (!b || b[2] - b[0] < 2 || b[3] - b[1] < 2) { message = "Draw a box first."; return; }
+  const e = edit; edit = null; mode = "normal";
+  snapshot();
+  if (e.kind === "edit" && e.item) {
+    const same = ITEMS[e.item].bbox.every((v, j) => Math.abs(v - b[j]) < 0.05);
+    if (same) delete ans(e.item).bbox_final; else ans(e.item).bbox_final = b;
+    scheduleSave(); return;
+  }
+  if (e.kind === "edit" && e.ref) {
+    (e.ref.list === "added" ? A.added : A.ignore).find(y => y.uid === e.ref.uid).bbox = b;
+    scheduleSave(); return;
+  }
+  const uid = A.next_uid++;
+  if (e.kind === "new") {
+    openKind("Kind of the new box", k => {
+      A.added.push({ uid, frame: frame().frame, kind: k, bbox: b, attributes: {} });
+      sel = { list: "added", uid };
+      scheduleSave();
+      openForm({ list: "added", uid }, k, "right", false, false);
+    });
+  } else {
+    openKind("Kind of the objects in the ignore region", k => {
+      picker = { done: why => {
+        A.ignore.push({ uid, frame: frame().frame, kind: k, why, bbox: b });
+        sel = { list: "ignore", uid }; scheduleSave(); } };
+      mode = "why";
+    });
+  }
+}
+function frameDoneAction() {
+  for (let j = 0; j < itemIds().length; j++) {
+    const p = itemProblem(itemIds()[j]);
+    if (p) { stage = "items"; ii = j; message = `Item ${j + 1}: ${p}. The frame is not done yet.`; keepVisible(box(itemIds()[j])); return; }
+  }
+  const bad = addedOf().find(x => missing(x.kind, "right", x.attributes || {}).length);
+  if (bad) { sel = { list: "added", uid: bad.uid }; message = "An added box needs its attributes (a)."; return; }
+  snapshot();
+  fstate().done = true; fstate().done_at = new Date().toISOString();
+  scheduleSave(true);
+  const j = nextOpenFrame();
+  if (j < 0) { message = "All frames are done. Thank you! You can close this tab."; topbar(); return; }
+  loadFrame(j); message = "";
+}
+function cycleSel() {
+  const all = addedOf().map(x => ({ list: "added", uid: x.uid })).concat(ignoreOf().map(x => ({ list: "ignore", uid: x.uid })));
+  if (!all.length) { sel = null; return; }
+  const k = sel ? all.findIndex(x => x.uid === sel.uid) : -1;
+  sel = all[(k + 1) % all.length];
+}
+function removeSel() {
+  if (!sel) return;
+  snapshot();
+  if (sel.list === "added") A.added = A.added.filter(x => x.uid !== sel.uid);
+  else A.ignore = A.ignore.filter(x => x.uid !== sel.uid);
+  sel = null; scheduleSave();
+}
+
+// ---------- keys ----------
+document.addEventListener("keydown", e => {
+  if (!PACK) return;
+  const help = document.getElementById("help");
+  if (help.style.display === "block") { if (e.key === "?" || e.key === "Escape") help.style.display = "none"; e.preventDefault(); return; }
+  if (e.metaKey || e.ctrlKey) return;
+  const k = e.key;
+  const inText = e.target && e.target.tagName === "INPUT";
+  if (!inText) message = "";
+  if (mode === "attrs") return attrsKey(e, k, inText);
+  if (mode === "note") {
+    if (k === "Enter") {
+      snapshot();
+      if (form.item) ans(form.item).note = e.target.value.trim(); else fstate().note = e.target.value.trim();
+      mode = "normal"; form = null; scheduleSave();
+    } else if (k === "Escape") { mode = "normal"; form = null; } else return;
+    e.preventDefault(); return render();
+  }
+  if (inText) return;
+  e.preventDefault();
+  if (mode === "kind") {
+    const j = LETTERS.indexOf(k);
+    if (k === "Escape") { mode = "normal"; picker = null; }
+    else if (j >= 0 && j < KINDS.length) { const done = picker.done; mode = "normal"; picker = null; done(KINDS[j]); }
+    return render();
+  }
+  if (mode === "why") {
+    const j = parseInt(k, 10) - 1;
+    if (k === "Escape") { mode = "normal"; picker = null; }
+    else if (j >= 0 && j < PACK.ignore_reasons.length) { const done = picker.done; mode = "normal"; picker = null; done(PACK.ignore_reasons[j]); }
+    return render();
+  }
+  if (mode === "confirm-skip") {
+    if (k === "d") {
+      snapshot(); fstate().skipped = "disturbing"; scheduleSave(true); mode = "normal";
+      const j = nextOpenFrame(); if (j >= 0) loadFrame(j); else message = "All frames are done or skipped.";
+    } else if (k === "Escape") mode = "normal";
+    return render();
+  }
+  if (mode === "edit" || mode === "draw") {
+    const step = e.shiftKey ? 10 : 1, mv = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[k];
+    if (k === "Escape") { mode = "normal"; edit = null; }
+    else if (k === "Enter") finishEdit();
+    else if (k === "r" && edit.item) edit.b = ITEMS[edit.item].bbox.slice();
+    else if (mv && edit.b) edit.b = [edit.b[0] + mv[0], edit.b[1] + mv[1], edit.b[2] + mv[0], edit.b[3] + mv[1]];
+    return render();
+  }
+  const it = item();
+  if (VERDICTS[k] && it) setVerdict(VERDICTS[k]);
+  else if (k === "b" && it) signBack();
+  else if (k === "ArrowRight") next();
+  else if (k === "ArrowLeft") prev();
+  else if (k === "ArrowDown" || k === "PageDown") gotoFrame(fi + 1);
+  else if (k === "ArrowUp" || k === "PageUp") gotoFrame(fi - 1);
+  else if (k === "Enter") { if (stage === "missed") frameDoneAction(); else next(); }
+  else if (k === "z") doUndo();
+  else if (k === "?") document.getElementById("help").style.display = "block";
+  else if (k === "q") showQuarter();
+  else if (k === "f") fit();
+  else if (k === "+" || k === "=") zoomAt(cv.width / 2, cv.height / 2, 1.25);
+  else if (k === "-") zoomAt(cv.width / 2, cv.height / 2, 0.8);
+  else if (k === "e") startEdit();
+  else if (k === "n") startDraw("new");
+  else if (k === "i") startDraw("ignore");
+  else if (k === "d") mode = "confirm-skip";
+  else if (k === "m") { form = it ? { item: it.id, value: ans(it.id).note } : { value: fpeek().note }; mode = "note"; }
+  else if (k === "k") {
+    if (it) openKind("True kind of this box", kd => {
+      snapshot();
+      const a = ans(it.id);
+      if (kd === it.proposed_kind) delete a.kind; else a.kind = kd;
+      a.attributes = {};
+      scheduleSave();
+      if (kd !== it.proposed_kind) openForm({ item: it.id }, kd, "right", false, false);
+    });
+    else if (sel && sel.list === "added") openKind("Kind of the added box", kd => {
+      snapshot(); const x = A.added.find(y => y.uid === sel.uid); x.kind = kd; x.attributes = {}; scheduleSave();
+      openForm({ list: "added", uid: x.uid }, kd, "right", false, false);
+    });
+    else if (sel) openKind("Kind of the ignore region", kd => { snapshot(); A.ignore.find(y => y.uid === sel.uid).kind = kd; scheduleSave(); });
+  }
+  else if (k === "a" || k === "o") {
+    if (it) {
+      const a = ans(it.id), kd = kindOf(it.id), v = a.kind && a.kind !== it.proposed_kind ? "right" : (a.verdict || "right");
+      openForm({ item: it.id }, kd, v, k === "o", false);
+    } else if (sel && sel.list === "added") {
+      const x = A.added.find(y => y.uid === sel.uid); openForm({ list: "added", uid: x.uid }, x.kind, "right", k === "o", false);
+    }
+  }
+  else if (k === "Tab" && stage === "missed") cycleSel();
+  else if ((k === "Delete" || k === "Backspace") && stage === "missed") removeSel();
+  render();
+});
+function attrsKey(e, k, inText) {
+  const f = form.fields[form.k];
+  if (k === "Escape") { e.preventDefault(); mode = "normal"; form = null; return render(); }
+  if (f.type === "text") {
+    if (k === "Enter") { e.preventDefault(); setAttr(f.key, e.target.value.trim()); formStep(1); render(); }
+    return;
+  }
+  e.preventDefault();
+  const j = OPTKEYS.indexOf(k);
+  if (j >= 0 && j < f.options.length) { setAttr(f.key, f.options[j]); formStep(1); }
+  else if (k === "Enter") formStep(1);
+  else if (k === "Backspace") setAttr(f.key, "");
+  else if (k === "ArrowLeft" && form.k > 0) form.k--;
+  render();
+}
+
+// ---------- mouse ----------
+let drag = null;
+function handles(b) {
+  const mx = (b[0] + b[2]) / 2, my = (b[1] + b[3]) / 2;
+  return [[b[0], b[1], "nw"], [mx, b[1], "n"], [b[2], b[1], "ne"], [b[2], my, "e"], [b[2], b[3], "se"], [mx, b[3], "s"], [b[0], b[3], "sw"], [b[0], my, "w"]];
+}
+cv.addEventListener("mousedown", e => {
+  if (!PACK || !imgReady) return;
+  const p = toImg(e), tol = 8 * (window.devicePixelRatio || 1) / view.s;
+  if (mode === "edit" || mode === "draw") {
+    if (mode === "edit" && edit.b) {
+      const h = handles(edit.b).find(h => Math.abs(h[0] - p[0]) < tol && Math.abs(h[1] - p[1]) < tol);
+      if (h) { drag = { type: "handle", h: h[2], start: p, b0: edit.b.slice() }; return; }
+      if (p[0] > edit.b[0] && p[0] < edit.b[2] && p[1] > edit.b[1] && p[1] < edit.b[3]) { drag = { type: "move", start: p, b0: edit.b.slice() }; return; }
+    }
+    drag = { type: "new", start: p }; edit.b = [p[0], p[1], p[0], p[1]]; return;
+  }
+  drag = { type: "pan", x: e.clientX, y: e.clientY, ox: view.ox, oy: view.oy, moved: false };
+});
+window.addEventListener("mousemove", e => {
+  if (!drag) return;
+  const d = window.devicePixelRatio || 1;
+  if (drag.type === "pan") {
+    view.ox = drag.ox + (e.clientX - drag.x) * d; view.oy = drag.oy + (e.clientY - drag.y) * d;
+    drag.moved = true; return drawAll();
+  }
+  const p = toImg(e), W = img.naturalWidth, H = img.naturalHeight;
+  const cl = (v, m) => Math.max(0, Math.min(m, v));
+  if (drag.type === "new") edit.b = [cl(Math.min(drag.start[0], p[0]), W), cl(Math.min(drag.start[1], p[1]), H), cl(Math.max(drag.start[0], p[0]), W), cl(Math.max(drag.start[1], p[1]), H)];
+  else if (drag.type === "move") {
+    const dx = p[0] - drag.start[0], dy = p[1] - drag.start[1], b = drag.b0;
+    edit.b = [b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy];
+  } else if (drag.type === "handle") {
+    const b = drag.b0.slice(), h = drag.h;
+    if (h.includes("w")) b[0] = cl(Math.min(p[0], b[2] - 1), W);
+    if (h.includes("e")) b[2] = cl(Math.max(p[0], b[0] + 1), W);
+    if (h.includes("n")) b[1] = cl(Math.min(p[1], b[3] - 1), H);
+    if (h.includes("s")) b[3] = cl(Math.max(p[1], b[1] + 1), H);
+    edit.b = b;
+  }
+  drawAll();
+});
+window.addEventListener("mouseup", () => { if (drag && drag.type !== "pan" && mode === "draw") message = "Enter to keep the box, Esc to cancel."; const was = drag; drag = null; if (was && was.type !== "pan") render(); });
+cv.addEventListener("wheel", e => {
+  if (!PACK) return;
+  e.preventDefault();
+  const r = cv.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+  zoomAt((e.clientX - r.left) * d, (e.clientY - r.top) * d, e.deltaY < 0 ? 1.15 : 1 / 1.15);
+  drawAll();
+}, { passive: false });
+document.getElementById("panel").addEventListener("click", e => {
+  const t = e.target.closest("[data-opt],[data-kind],[data-why]");
+  if (!t) return;
+  const key = t.dataset.opt !== undefined ? OPTKEYS[+t.dataset.opt] : t.dataset.kind !== undefined ? LETTERS[+t.dataset.kind] : String(+t.dataset.why + 1);
+  document.dispatchEvent(new KeyboardEvent("keydown", { key }));
+});
+document.getElementById("info").addEventListener("click", e => {
+  const t = e.target.closest("[data-uid]");
+  if (t) { sel = { list: t.dataset.list, uid: +t.dataset.uid }; render(); }
+});
+function drawAll() { drawMain(); drawCrop(); }
+window.addEventListener("resize", () => { if (PACK && imgReady) { fit(); render(); } });
+start();
+</script>
+</body>
+</html>

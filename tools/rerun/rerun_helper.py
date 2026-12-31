@@ -94,6 +94,20 @@ def cmd_patch(a) -> int:
 # frames
 # ---------------------------------------------------------------------------
 
+def cmd_fill(a) -> int:
+    """Add to CONFIG every top-level key of DEFAULT that CONFIG lacks, with the default's value; keep the rest."""
+    config = json.loads(Path(a.config).read_text(encoding="utf-8"))
+    default = json.loads(Path(a.default).read_text(encoding="utf-8"))
+    missing = sorted(set(default) - set(config))
+    for key in missing:
+        config[key] = default[key]
+    if missing:
+        Path(a.config).write_text(json.dumps(config, indent=4) + "\n", encoding="utf-8")
+        added = ", ".join(f"{k}={show(default[k])}" for k in missing)
+        print("config: added from the code's default.config: " + added)
+    return 0
+
+
 def frame_name(name: str) -> str:
     """A frame's name without its image extension."""
     stem, ext = os.path.splitext(name)
@@ -258,11 +272,21 @@ def check_run(run: Path) -> tuple[list[str], list[str]]:
 
     proposals = config.get("detector_proposals") or {}
     if proposals.get("enabled"):
-        weights = str(proposals.get("yolo_weights", ""))
-        if not (os.path.isabs(weights) and filled(Path(weights))):
-            problems.append(f"detector_proposals.yolo_weights is '{weights}': it must be the full path of a file "
-                            "that exists (a bare name makes Ultralytics download the weights)")
-        facts.append(f"detector proposals on, YOLO weights {weights}")
+        detectors = proposals.get("detectors") or ["yolo", "panoptic"]
+        if "yolo" in detectors:
+            weights = str(proposals.get("yolo_weights", ""))
+            if not (os.path.isabs(weights) and filled(Path(weights))):
+                problems.append(f"detector_proposals.yolo_weights is '{weights}': it must be the full path of a "
+                                "file that exists (a bare name makes Ultralytics download the weights)")
+            facts.append(f"detector proposals on, YOLO weights {weights}")
+        if "trained" in detectors:
+            # The trained detector's weights: an absolute path, or one inside the run folder (the default).
+            weights = str(proposals.get("trained_weights") or "")
+            path = Path(weights) if os.path.isabs(weights) else run / weights
+            if not (weights and filled(path)):
+                problems.append(f"detector_proposals.trained_weights is '{weights}': no such file in the run folder "
+                                "or at that path (add it with --add)")
+            facts.append(f"detector proposals on, trained detector weights {weights}")
     else:
         facts.append("detector proposals off")
 
@@ -399,6 +423,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("config")
     p.add_argument("patches", nargs="*")
     p.set_defaults(handler=cmd_patch)
+
+    p = sub.add_parser("fill")
+    p.add_argument("config")
+    p.add_argument("default")
+    p.set_defaults(handler=cmd_fill)
 
     p = sub.add_parser("frames")
     p.add_argument("dest")

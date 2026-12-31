@@ -62,6 +62,7 @@ from annotation_pipeline.models.vlm.model_loader import create_scene_model
 from annotation_pipeline.pipeline.annotation import AnnotationEngine
 from annotation_pipeline.pipeline.ontology import OntologyEngine
 from annotation_pipeline.prompts.load_prompt import load_prompt
+from annotation_pipeline.pipeline.vlm_usage import infer_as
 from custom_logger import CustomLogger
 from logmod import logs
 
@@ -373,7 +374,9 @@ def _recover_one_detection(
             "Inspect exactly this region in the ORIGINAL FULL IMAGE."
         )
 
-        response = recovery_model.infer(
+        response = infer_as(
+            recovery_model,
+            "recovery",
             image_paths=[image_path],
             prompt=recovery_prompt + bbox_instruction,
         )

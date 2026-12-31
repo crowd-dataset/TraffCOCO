@@ -174,6 +174,16 @@ class Check(unittest.TestCase):
         self.set_config(detector_proposals={"enabled": False})
         self.assertEqual(self.problems(), [])
 
+    def test_trained_detector_weights_inside_the_run(self):
+        self.set_config(run_segmentation=False, detector_proposals={
+            "enabled": True, "detectors": ["trained"], "yolo_weights": "yolo26x.pt",
+            "trained_weights": "annotation_pipeline/models/detector/w.pt"})
+        found = self.problems()
+        self.assertEqual(len(found), 1)
+        self.assertIn("trained_weights", found[0])
+        fakes.write(self.run / "annotation_pipeline/models/detector/w.pt", "weights")
+        self.assertEqual(self.problems(), [])
+
     def test_environment_links(self):
         (self.run / ".venv").unlink()
         os.symlink(self.root / "gone", self.run / ".venv")
@@ -264,3 +274,15 @@ class Verdict(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_fill_adds_missing_keys_from_the_default_and_keeps_the_rest(tmp_path, capsys):
+    config, default = tmp_path / "config", tmp_path / "default.config"
+    config.write_text(json.dumps({"a": 1, "run_light_state": False}))
+    default.write_text(json.dumps({"a": 9, "run_light_state": True, "run_two_wheeler": True, "x": {"y": 2}}))
+    assert rerun_helper.main(["fill", str(config), str(default)]) == 0
+    got = json.loads(config.read_text())
+    assert got == {"a": 1, "run_light_state": False, "run_two_wheeler": True, "x": {"y": 2}}
+    assert "run_two_wheeler" in capsys.readouterr().out
+    assert rerun_helper.main(["fill", str(config), str(default)]) == 0
+    assert json.loads(config.read_text()) == got

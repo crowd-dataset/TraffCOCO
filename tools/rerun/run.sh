@@ -33,6 +33,8 @@ VLLM_MODEL=${VLLM_MODEL:-Qwen/Qwen3-VL-8B-Instruct}
 VLLM_LOG=${VLLM_LOG:-$HOME/vllm-serve.log}
 VLLM_WAIT=${VLLM_WAIT:-1800}        # seconds to wait for the server to answer
 POLL=${RERUN_POLL:-20}              # seconds between two looks at the server
+VLLM_RETRIES=${VLLM_RETRIES:-3}     # new starts after a server that ended before it answered (out of GPU memory)
+VLLM_RETRY_WAIT=${VLLM_RETRY_WAIT:-180}  # seconds before such a new start
 QUEUE_POLL=${RERUN_QUEUE_POLL:-600} # seconds between two looks at the sessions waited for
 FAILURES="Locate Anything grounding failed|Final SAM 2 segmentation failed|Surface segmentation model failed to load"
 FAILURES="$FAILURES|Final COCO/YOLO dataset export failed|Detector proposal stage failed"
@@ -145,7 +147,7 @@ start_vllm() {
       log "vLLM: tmux $VLLM_SESSION ended before the server answered (see $VLLM_LOG)"
       STARTED=''
       rm -f "$OWNED"
-      return 1
+      return 3
     fi
     if [ "$(date +%s)" -ge "$deadline" ]; then
       log "vLLM did not answer within $VLLM_WAIT s (see $VLLM_LOG)"
@@ -190,11 +192,23 @@ for n in "${NAMES[@]}"; do
   finished "$EXP/$n" || todo=$((todo + 1))
 done
 if [ "$todo" -gt 0 ] && [ -z "$NO_VLLM" ]; then
-  if ! start_vllm; then
+  tries=0
+  while :; do
+    start_vllm
+    rc=$?
+    [ "$rc" -eq 0 ] && break
+    if [ "$rc" -eq 3 ] && [ "$tries" -lt "$VLLM_RETRIES" ]; then
+      # A server that dies while starting (another job held the GPU memory) gets a new start; its log is kept.
+      tries=$((tries + 1))
+      [ -f "$VLLM_LOG" ] && mv "$VLLM_LOG" "$VLLM_LOG.try$tries"
+      log "vLLM new start $tries of $VLLM_RETRIES in $VLLM_RETRY_WAIT s (the log of the failed start: $VLLM_LOG.try$tries)"
+      sleep "$VLLM_RETRY_WAIT"
+      continue
+    fi
     stop_vllm
     log "STOPPED: no VLM server, nothing was run"
     exit 1
-  fi
+  done
 fi
 
 bad=0

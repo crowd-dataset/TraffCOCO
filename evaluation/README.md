@@ -157,6 +157,8 @@ The [harness README](../tools/rerun/README.md) has every option; its tests run w
 | `bosch/` | Bosch ground truth and the lamp-state check |
 | `fgvd/` | FGVD ground truth and the vehicle-type check |
 | `student/` | teacher- vs human-label detector experiment; see [student/README.md](student/README.md) |
+| `group_table.py` | per-group precision, recall and F1 of several prediction files side by side, each at its own threshold (`NAME=FILE@T`) |
 | `score_sweep.py`, `bootstrap_ci.py`, `compare_figure.py` | scoring with threshold sweeps, bootstrap intervals, comparison figures |
 | `provenance.py` | which right and wrong boxes come from the detector proposals and which from the VLM path |
+| `dataset_facts.py` | counts over the ontology (places, standards, scoring groups) and over sets of sampled frames (countries, day and night, shared videos) |
 | `verifier_replay.py`, `text_probe.py` | the verification questions asked again with another VLM or a changed image or prompt; speed-limit signs with the number redrawn (GTSRB) |

@@ -158,6 +158,42 @@ def extra_fusion_group(class_name: str, super_category: str | None = None) -> st
     return None
 
 
+# Groups that only the further proposal sources (detector_proposals.detectors "trained" or "precomputed")
+# supply, such as a detector trained on the human labels of Mapillary Vistas. They are used only when such a
+# source is on (``fuse_proposals(..., more_groups=True)``) and are add-only, like ADD_ONLY_GROUPS: a teacher box
+# of these groups that no detector confirms is kept. Streetlights are not among them: a Vistas-trained detector
+# boxes the lamp head only, so its streetlight boxes serve as lamp-head evidence, as the panoptic model's do.
+SOURCE_ADD_ONLY_GROUPS = frozenset({
+    "ped_bike_signal", "camera", "traffic_cone", "temp_barrier", "arrow", "stop_line", "give_way",
+    "parking_meter", "tram",
+})
+
+
+def source_fusion_group(class_name: str, super_category: str | None = None) -> str | None:
+    """Group of a class in SOURCE_ADD_ONLY_GROUPS, or None."""
+
+    name = str(class_name or "").strip().lower().replace(" ", "_")
+    if PEDESTRIAN_SIGNALS.match(name) or name == "ampelmann_signal":
+        return "ped_bike_signal"
+    if name == "traffic_camera":
+        return "camera"
+    if name == "traffic_cone":
+        return "traffic_cone"
+    if name in {"barricade", "construction_barrier", "water_filled_barrier"}:
+        return "temp_barrier"
+    if super_category == "road_marking" and name.endswith("_arrow"):
+        return "arrow"
+    if name == "stop_line":
+        return "stop_line"
+    if name in {"give_way_line", "shark_tooth_marking"}:
+        return "give_way"
+    if name in {"parking_meter", "parking_pay_station"}:
+        return "parking_meter"
+    if name == "tram":
+        return "tram"
+    return None
+
+
 def _inside(inner: Any, outer: Any) -> float:
     """Share of ``inner`` that lies inside ``outer``."""
 
@@ -186,6 +222,22 @@ def _iou(a: Any, b: Any) -> float:
     return inter / union if union > 0 else 0.0
 
 
+PROTECTED_KEY = "detector_protected"
+
+
+def is_protected(proposal: dict[str, Any], protect: dict[str, float] | None) -> bool:
+    """True when a proposal's score reaches the protection score of its group (``protect`` maps a detector group,
+    the proposal's ``detector_label``, to that score)."""
+
+    if not protect:
+        return False
+    threshold = protect.get(str(proposal.get("detector_label") or ""))
+    try:
+        return threshold is not None and float(proposal.get("detector_confidence") or 0) >= float(threshold)
+    except (TypeError, ValueError):
+        return False
+
+
 def fuse_proposals(
     detections: list[dict[str, Any]],
     proposals: list[dict[str, Any]],
@@ -195,6 +247,8 @@ def fuse_proposals(
     image_name: str = "",
     check_lamps: bool = False,
     image_size: tuple[float, float] | None = None,
+    more_groups: bool = False,
+    protect: dict[str, float] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Return (fused detections, counts) for one image.
 
@@ -202,18 +256,31 @@ def fuse_proposals(
     ``class_ids`` to ontology class ids. ``check_lamps`` turns on the
     streetlight check; set it only when the proposals include lamp heads.
     ``image_size`` (width, height) turns on the video-overlay check.
+    ``more_groups`` (set when a further proposal source is on) also fuses the groups in
+    SOURCE_ADD_ONLY_GROUPS, never adds a lamp head as an object, and takes a commercial-sign proposal of such a
+    source as a billboard for the billboard check.
+    ``protect`` (off when empty) maps detector groups to a score: a fused box whose detector score reaches its
+    group's score is marked ``detector_protected``, and the later removal checks (conflict check, mask duplicate,
+    shape and surface checks) keep it. Relabelling is not affected.
     """
 
     def group_of(name: str) -> str | None:
-        return fusion_group(name, class_groups.get(name)) or extra_fusion_group(name, class_groups.get(name))
+        sup = class_groups.get(name)
+        group = fusion_group(name, sup) or extra_fusion_group(name, sup)
+        if group is None and more_groups:
+            group = source_fusion_group(name, sup)
+        return group
 
     def name_of(detection: dict[str, Any]) -> str:
         return str(
             detection.get("class_name") or detection.get("final_label") or ""
         ).strip().lower().replace(" ", "_")
 
-    billboards = [p["bbox"] for p in proposals if p.get("detector_label") in BILLBOARD_LABELS]
+    billboards = [p["bbox"] for p in proposals if p.get("detector_label") in BILLBOARD_LABELS
+                  or (more_groups and p.get("group") == "commercial_sign")]
     lamp_heads = [p["bbox"] for p in proposals if p.get("detector_label") == LAMP_HEAD_LABEL]
+    if more_groups:
+        proposals = [p for p in proposals if p.get("detector_label") != LAMP_HEAD_LABEL]
 
     def in_billboard(name: str, bbox: Any) -> bool:
         return group_of(name) in ("person", "rider") and any(
@@ -259,9 +326,11 @@ def fuse_proposals(
                 "detector": proposal.get("detector"),
                 "detector_label": proposal.get("detector_label"),
                 "detector_confidence": proposal.get("detector_confidence"),
+                **({PROTECTED_KEY: True} if is_protected(proposal, protect) else {}),
             })
             counts["matched"] += 1
-        elif group in covered and mode == "replace" and group not in ADD_ONLY_GROUPS:
+        elif (group in covered and mode == "replace" and group not in ADD_ONLY_GROUPS
+              and group not in SOURCE_ADD_ONLY_GROUPS):
             counts["dropped"] += 1
         else:
             if group in covered:
@@ -283,6 +352,7 @@ def fuse_proposals(
             "detector": proposal.get("detector"),
             "detector_label": proposal.get("detector_label"),
             "detector_confidence": proposal.get("detector_confidence"),
+            **({PROTECTED_KEY: True} if is_protected(proposal, protect) else {}),
             "annotation_postprocessing_applied": False,
             "semantic_verification_applied": False,
         })

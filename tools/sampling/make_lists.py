@@ -1,4 +1,4 @@
-"""Sampling plan for TraffCOCO: Gold candidates and Silver frame lists (task A2).
+"""Sampling plan for TraffCOCO: Gold candidates and Silver frame lists.
 
 Reads ``mapping.csv`` and writes lists into ``dataset/lists/``. Two versions:
 
@@ -26,7 +26,7 @@ gives the rule), so that no channel has videos on both sides.
   validation; allocated per country as in v1; the pilot is a subset of the
   full list.
 * ``country_counts_v2.csv`` and ``summary_v2.json``.
-* Extra columns: ``channel``, and ``licence`` (empty until task H7).
+* Extra columns: ``channel``, and ``licence`` (empty until the licence check of the videos).
 
 **v1 (``--lists-version 1``).** The first lists, kept reproducible:
 ``gold_candidates_v1.csv`` (test split of the export's video hash; 800 per
@@ -691,7 +691,7 @@ def run_v2(args, out, reviewed):
     full_set = {index_of[r["frame"]] for r in silver}
     pilot, _ = make_silver(frames, "silver_pilot_v2", n_cand, by_country, notes, restrict=full_set)
 
-    # Checks (card A2, lists v2, point 5, and those of v1).
+    # Checks of the lists (v2, and those of v1).
     silver_channels = {r["channel"] for r in silver} | {r["channel"] for r in pilot}
     gold_channels = {r["channel"] for r in gold}
     pools = {p: {r["channel"] for r in gold if r["gold_pool"] == p} for p in ("dev", "test")}
@@ -751,6 +751,11 @@ def run_v2(args, out, reviewed):
 
     with open(out / "gold_channels_v2.txt", "w", encoding="utf-8") as handle:
         handle.writelines(f"{channel}\n" for channel in sorted(held))
+    # The same list where git tracks it, for the export's split (config key sampler.gold_channels).
+    tracked = Path(__file__).resolve().parents[2] / "annotation_pipeline" / "configs" / "gold_channels_v2.txt"
+    if out.resolve() == (Path(__file__).resolve().parents[2] / "dataset" / "lists").resolve():
+        with open(tracked, "w", encoding="utf-8") as handle:
+            handle.writelines(f"{channel}\n" for channel in sorted(held))
     write_csv(out / "gold_candidates_v2.csv", gold, COLUMNS_V2 + ["gold_pool"])
     write_csv(out / "silver_pilot_v2.csv", pilot, COLUMNS_V2)
     write_csv(out / "silver_v2.csv", silver, COLUMNS_V2)

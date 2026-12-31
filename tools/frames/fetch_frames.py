@@ -54,7 +54,8 @@ BASE = "https://files.mobility-squad.com/"
 MAX_WORKERS = 8
 TIMEOUT_S = 120
 MANIFEST_COLUMNS = ["frame", "video", "second", "ok", "why", "alias", "decoder", "codec", "width", "height", "file",
-                    "bytes", "sha256", "dhash", "brightness", "sharpness", "seconds", "utc"]
+                    "bytes", "sha256", "dhash", "brightness", "sharpness", "contrast", "edges", "flags",
+                    "seconds", "utc"]
 # Codecs OpenCV's pip package cannot decode (it has no software AV1 decoder).
 OPENCV_CANNOT_DECODE = {"av01"}
 
@@ -112,6 +113,61 @@ def done_frames(manifest_path, frames_dir) -> set[str]:
     return done
 
 
+def upgrade_manifest(manifest_path) -> bool:
+    """Rewrite an existing manifest whose header is not MANIFEST_COLUMNS (written by an older version of this
+    tool) with the current header, so that appended rows line up. Returns whether it was rewritten."""
+    path = Path(manifest_path)
+    if not path.exists():
+        return False
+    with open(path, newline="") as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames == MANIFEST_COLUMNS:
+            return False
+        rows = list(reader)
+    tmp = path.with_suffix(".csv.tmp")
+    with open(tmp, "w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=MANIFEST_COLUMNS, restval="", extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+    tmp.replace(path)
+    return True
+
+
+def reflag(out_dir) -> collections.Counter:
+    """Fill contrast, edges and flags for every frame of an existing output folder from its saved frames."""
+    import cv2
+
+    out = Path(out_dir)
+    manifest_path = out / "manifest.csv"
+    upgrade_manifest(manifest_path)
+    with open(manifest_path, newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    by_video = collections.defaultdict(list)
+    for row in rows:
+        if row["ok"] != "1" or not (out / "frames" / row["file"]).is_file():
+            continue
+        grey = cv2.imread(str(out / "frames" / row["file"]), cv2.IMREAD_GRAYSCALE)
+        row["contrast"] = round(float(grey.std()), 1)
+        row["edges"] = round(float((cv2.Canny(grey, 50, 150) > 0).mean()), 5)
+        record = {"contrast": row["contrast"], "edges": row["edges"], "width": int(row["width"]),
+                  "height": int(row["height"])}
+        row["flags"] = " ".join(quality_flags(record))
+        by_video[row["video"]].append(row)
+    for video_rows in by_video.values():
+        video_rows.sort(key=lambda r: float(r["second"]))
+        records = [{"ok": 1, "dhash": r["dhash"], "flags": r["flags"]} for r in video_rows]
+        mark_duplicates(records)
+        for row, record in zip(video_rows, records):
+            row["flags"] = record["flags"]
+    tmp = manifest_path.with_suffix(".csv.tmp")
+    with open(tmp, "w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=MANIFEST_COLUMNS, restval="", extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+    tmp.replace(manifest_path)
+    return collections.Counter(flag for row in rows for flag in str(row.get("flags", "")).split())
+
+
 def latest_rows(manifest_path) -> dict[str, dict]:
     """The last manifest row of each frame (a rerun appends a new row for a frame that failed before)."""
     rows = {}
@@ -132,6 +188,45 @@ def hamming(a: str, b: str) -> int:
     return bin(int(a, 16) ^ int(b, 16)).count("1")
 
 
+# Bad-frame flags (2026-12-05). Chosen on 393 CROWD frames looked at by eye: only a frame with
+# almost no contrast and almost no edges was unusable (a black screen); dark night roads, rain and blur keep
+# enough edges and must stay. Frames are flagged in the manifest, never deleted; whoever builds a list
+# decides what to leave out.
+BLACK_CONTRAST = 12.0     # grey-level standard deviation
+BLACK_EDGES = 0.002       # share of Canny edge pixels
+LOW_RES_SIDE = 480        # shorter side in pixels
+# Off (None): checked on 2026-12-05 against the 12 closest of 892 within-video frame pairs. The 64-bit difference
+# hash follows the layout of a street, not the scene: the closest pair (2 bits) is two different streets 740 s
+# apart, while the two real near-duplicates (a car waiting at the same junction, 20 and 40 s apart) are at 5 and
+# 12 bits, among different scenes. No threshold separates them; a long-stop check needs another measure.
+DUPLICATE_BITS = None
+
+
+def quality_flags(record: dict) -> list[str]:
+    """Flags of one frame from its own measures: ``black`` and ``low_res``."""
+    flags = []
+    if record["contrast"] < BLACK_CONTRAST and record["edges"] < BLACK_EDGES:
+        flags.append("black")
+    if min(record["width"], record["height"]) < LOW_RES_SIDE:
+        flags.append("low_res")
+    return flags
+
+
+def mark_duplicates(records: list[dict]) -> None:
+    """Add ``duplicate`` to a frame whose hash is within DUPLICATE_BITS of an earlier frame of the same video.
+
+    Does nothing while DUPLICATE_BITS is None (the default, see its comment)."""
+    if DUPLICATE_BITS is None:
+        return
+    seen = []
+    for record in records:
+        if not record.get("ok"):
+            continue
+        if any(hamming(record["dhash"], earlier) <= DUPLICATE_BITS for earlier in seen):
+            record["flags"] = " ".join(filter(None, [record.get("flags", ""), "duplicate"]))
+        seen.append(record["dhash"])
+
+
 def fourcc_name(value: int) -> str:
     """The four characters of a codec tag as OpenCV returns it (a number)."""
     return "".join(chr((value >> (8 * i)) & 0xFF) for i in range(4)).strip("\x00 ")
@@ -147,12 +242,15 @@ def frame_record(image, path, fmt: str) -> dict:
         cv2.imwrite(str(path), image)
     grey = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     small = cv2.resize(grey, (9, 8), interpolation=cv2.INTER_AREA).tolist()
-    return {
+    record = {
         "ok": 1, "width": image.shape[1], "height": image.shape[0], "file": Path(path).name,
         "bytes": os.path.getsize(path), "sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest(),
         "dhash": dhash_bits(small), "brightness": round(float(grey.mean()), 1),
         "sharpness": round(float(cv2.Laplacian(grey, cv2.CV_64F).var()), 1),
+        "contrast": round(float(grey.std()), 1), "edges": round(float((cv2.Canny(grey, 50, 150) > 0).mean()), 5),
     }
+    record["flags"] = " ".join(quality_flags(record))
+    return record
 
 
 class Relay:
@@ -312,6 +410,9 @@ def read_video(video: str, items: list[dict], index: dict[str, str], frames_dir,
                     record.setdefault("codec", records[i].get("codec", ""))
                 records[i], used[i] = record, name
             todo = [i for i in todo if not records[i]["ok"]]
+        # No decoder could be tried (for example --decoder ffmpeg without the ffmpeg program).
+        records = [record if record is not None else {"ok": 0, "why": "no decoder"} for record in records]
+    mark_duplicates(records)
     rows = []
     for item, record, name in zip(items, records, used):
         rows.append({"frame": item["frame"], "video": video, "second": item["second"], "alias": alias or "",
@@ -339,6 +440,7 @@ def summarise(manifest_path, wall_seconds: float, read_now: int, workers: int) -
         "frames": len(rows), "ok": len(good), "failed": len(rows) - len(good),
         "why_failed": dict(collections.Counter(row["why"] for row in rows if row["ok"] != "1")),
         "decoders": dict(collections.Counter(row["decoder"] for row in good)),
+        "flags": dict(collections.Counter(flag for row in good for flag in row.get("flags", "").split())),
         "sizes": dict(collections.Counter(f"{row['width']}x{row['height']}" for row in good)),
         "mean_file_kb": round(sum(int(row["bytes"]) for row in good) / max(1, len(good)) / 1024, 1),
         "read_in_this_run": read_now, "workers": workers, "wall_seconds": round(wall_seconds, 1),
@@ -348,9 +450,10 @@ def summarise(manifest_path, wall_seconds: float, read_now: int, workers: int) -
 
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("list")
-    parser.add_argument("out")
-    parser.add_argument("--index", required=True)
+    parser.add_argument("list", nargs="?")
+    parser.add_argument("out", nargs="?")
+    parser.add_argument("--index")
+    parser.add_argument("--reflag", metavar="OUT_DIR", help="only fill the bad-frame flags of an existing folder")
     parser.add_argument("--secret", default="secret")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--format", choices=["png", "jpg"], default="png")
@@ -358,6 +461,11 @@ def main(argv=None) -> None:
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--base", default=BASE)
     args = parser.parse_args(argv)
+    if args.reflag:
+        print(json.dumps(dict(reflag(args.reflag))))
+        return
+    if not (args.list and args.out and args.index):
+        parser.error("LIST, OUT and --index are needed unless --reflag is given")
     if not 1 <= args.workers <= MAX_WORKERS:
         raise SystemExit(f"--workers must be 1 to {MAX_WORKERS}: more readers overloaded the file server once")
 
@@ -365,6 +473,9 @@ def main(argv=None) -> None:
     frames_dir = out / "frames"
     frames_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = out / "manifest.csv"
+    if upgrade_manifest(manifest_path):
+        print("manifest.csv was written by an older version of this tool: rewritten with the current columns",
+              flush=True)
     with open(args.list, newline="") as handle:
         wanted = list(csv.DictReader(handle))
     if args.limit:

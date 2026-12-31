@@ -361,7 +361,7 @@ def build(teacher: Path | None, proposals: dict[str, Path], name: str, *, meta: 
             "kind", "attributes", "bbox_final", "added_by", "proposed_score", "proposed_attributes", "sources"]
     gold = {
         "info": {
-            "name": name, "guideline": guideline or f"plan/gold_guideline.md of {dt.date.today()}",
+            "name": name, "guideline": guideline or f"annotation guideline of {dt.date.today()}",
             "teacher_version": teacher_version, "created": str(dt.date.today()),
             "pool": {"systems": (["teacher"] if teacher else []) + list(proposals), "min_score": min_score,
                      "merge_iou": MERGE_IOU, "plant_rate": rate, "seed": seed},

@@ -36,6 +36,12 @@ Usage:
   uv run python -m tools.quality_gate \
       --instances outputs/COCO_FORMAT/annotations/instances_final.json \
       --target 0.92 --min-side 0
+
+The table, veto model and target come from the "quality_gate" section of the project's configuration (``config``,
+or ``default.config`` when there is none; another file with --config): by default the gate refitted on the
+trained-detector configuration (``*_trained_detector.json``, target 0.92);
+``annotation_pipeline/configs/off_the_shelf.config`` names the gate of the off-the-shelf configuration.
+--table, --veto-model and --target override them.
 """
 
 from __future__ import annotations
@@ -49,8 +55,37 @@ from typing import Any
 from annotation_pipeline.pipeline.detector_fusion import fusion_group
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_TABLE = ROOT / "tools" / "quality_gate_vistas.json"
-DEFAULT_VETO_MODEL = ROOT / "tools" / "quality_gate_veto_vistas.json"
+DEFAULT_TABLE = ROOT / "tools" / "quality_gate_vistas_trained_detector.json"
+DEFAULT_VETO_MODEL = ROOT / "tools" / "quality_gate_veto_vistas_trained_detector.json"
+DEFAULT_TARGET = "0.92"
+OFF_THE_SHELF_TABLE = ROOT / "tools" / "quality_gate_vistas.json"
+OFF_THE_SHELF_VETO_MODEL = ROOT / "tools" / "quality_gate_veto_vistas.json"
+
+
+def project_config() -> Path:
+    """The configuration a run of this project uses: ``config`` if there is one, else ``default.config``."""
+    return ROOT / "config" if (ROOT / "config").is_file() else ROOT / "default.config"
+
+
+def gate_settings(config_file: Path | None = None) -> tuple[Path, Path, str]:
+    """(table, veto model, target) from the "quality_gate" section of a configuration file (paths relative to the
+    project root); the defaults above for whatever it does not name."""
+    section: dict = {}
+    path = config_file or project_config()
+    if path.is_file():
+        section = json.loads(path.read_text(encoding="utf-8")).get("quality_gate") or {}
+
+    def where(value, default: Path) -> Path:
+        if not value:
+            return default
+        p = Path(value)
+        return p if p.is_absolute() else ROOT / p
+
+    target = section.get("target")
+    return (where(section.get("table"), DEFAULT_TABLE), where(section.get("veto_model"), DEFAULT_VETO_MODEL),
+            DEFAULT_TARGET if target is None else str(target))
+
+
 DEFAULT_ONTOLOGY = ROOT / "annotation_pipeline" / "models" / "ontology" / "traffic_ontology_v2.json"
 
 GROUPS = (
@@ -222,10 +257,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--instances", required=True, type=Path)
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--table", type=Path, default=DEFAULT_TABLE)
-    parser.add_argument("--veto-model", type=Path, default=DEFAULT_VETO_MODEL)
+    parser.add_argument("--config", type=Path, help="configuration whose quality_gate section gives the defaults")
+    parser.add_argument("--table", type=Path)
+    parser.add_argument("--veto-model", type=Path)
     parser.add_argument("--ontology", type=Path, default=DEFAULT_ONTOLOGY)
-    parser.add_argument("--target", default="0.92", help="target precision, a key of the table")
+    parser.add_argument("--target", help="target precision, a key of the table")
     parser.add_argument(
         "--min-side",
         default="0",
@@ -237,6 +273,11 @@ def main() -> None:
         help="drop boxes the veto model scores below this (0 turns the veto off)",
     )
     args = parser.parse_args()
+    table, veto_file, target = gate_settings(args.config)
+    args.table = args.table or table
+    args.veto_model = args.veto_model or veto_file
+    args.target = args.target or target
+    print(f"gate: table {args.table.name}, veto model {args.veto_model.name}, target {args.target}")
 
     fits = json.loads(args.table.read_text())["fits"]
     if args.min_side not in fits or args.target not in fits[args.min_side]["targets"]:
@@ -277,6 +318,7 @@ def main() -> None:
         "annotations": kept,
         "quality_gate": {
             "target_precision": float(args.target),
+            "table": args.table.name,
             "min_side": min_side,
             "cv_precision": chosen["cv_precision"],
             "cv_recall": chosen["cv_recall"],

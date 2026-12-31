@@ -203,6 +203,11 @@ for add in ${ADDS[@]+"${ADDS[@]}"}; do
 done
 if [ -n "$CONFIG" ]; then cp "$CONFIG" "$D/config"; fi
 [ -f "$D/config" ] || fail "there is no config (give --config FILE)"
+# Where the code came from, for the run manifest of every export (the folder has no .git).
+printf '%s\n' "$(basename "$CODE")" > "$D/CODE_ORIGIN"
+# A config from an older template may lack keys the code requires (the code then stops at start): add them from
+# the code's own default.config, and say which (a test run failed this way on 2026-12-06).
+if [ -f "$D/default.config" ]; then "$PY" "$HELPER" fill "$D/config" "$D/default.config"; fi
 if [ ${#PATCHES[@]} -gt 0 ]; then "$PY" "$HELPER" patch "$D/config" "${PATCHES[@]}"; fi
 
 mkdir -p "$D/random_frames" "$D/outputs"

@@ -98,6 +98,7 @@ from __future__ import annotations
 import json
 import re
 import string
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -106,6 +107,7 @@ from PIL import Image, ImageDraw
 
 from annotation_pipeline.pipeline.detector_fusion import extra_fusion_group, fusion_group
 from annotation_pipeline.pipeline.shape_check import UPRIGHT_CLASSES
+from annotation_pipeline.pipeline.vlm_usage import infer_as
 from custom_logger import CustomLogger
 
 logger = CustomLogger(__name__)
@@ -683,7 +685,7 @@ def _ask(
     kind: str | None = None,
 ) -> str | None:
 
-    result = model.infer(image_paths=[crop_path], prompt=build_prompt(options, kind))
+    result = infer_as(model, f"check_{kind or 'class'}", image_paths=[crop_path], prompt=build_prompt(options, kind))
     return parse_answer(_response_text(result), options, kind)
 
 
@@ -778,7 +780,9 @@ def _ask_sign_type(
         f"{letter}) {_sign_option_text(option, hints)}"
         for letter, option in zip(string.ascii_uppercase, options)
     ]
-    result = model.infer(
+    result = infer_as(
+        model,
+        "sign_class",
         image_paths=[crop_path],
         prompt=PROMPT.format(options="\n".join(lines)),
     )
@@ -879,13 +883,20 @@ def check_sign_types(
             out_dir / "crops" / f"{image_stem}_sign{i}.png",
             SIGN_MIN_WINDOW,
         )
-        model.max_new_tokens = SIGN_DESCRIBE_TOKENS
-        try:
+        if getattr(model, "per_call_budget", False):
+            # The budget travels with the request: frames checked at once share the client.
             description = _response_text(
-                model.infer(image_paths=[crop_path], prompt=SIGN_DESCRIBE_PROMPT)
+                infer_as(model, "sign_describe", image_paths=[crop_path], prompt=SIGN_DESCRIBE_PROMPT,
+                         max_new_tokens=SIGN_DESCRIBE_TOKENS)
             ).strip()
-        finally:
-            model.max_new_tokens = ANSWER_TOKENS
+        else:
+            model.max_new_tokens = SIGN_DESCRIBE_TOKENS
+            try:
+                description = _response_text(
+                    infer_as(model, "sign_describe", image_paths=[crop_path], prompt=SIGN_DESCRIBE_PROMPT)
+                ).strip()
+            finally:
+                model.max_new_tokens = ANSWER_TOKENS
         if not description:
             continue
 
@@ -994,6 +1005,8 @@ def decide(
             confidence = float(detections[i].get("detector_confidence") or 0)
         except (TypeError, ValueError):
             return False
+        if detections[i].get("detector_protected"):
+            return True
         return bool(detections[i].get("detector")) and confidence >= DETECTOR_KEEP_CONFIDENCE
 
     # Labels after this round's answers, for the neighbour test: a box
@@ -1030,7 +1043,9 @@ def decide(
                 j for j in conflict["partners"][answer]
                 if answers.get(j) in (labels[j], None)
             ]
-            if confirmed:
+            if confirmed and detections[i].get("detector_protected"):
+                action = "kept_detector_box"
+            elif confirmed:
                 action = "dropped_duplicate"
                 drop.add(i)
         elif leaves_detector_group(i, answer):
@@ -1079,6 +1094,139 @@ def decide(
     return [d for i, d in enumerate(detections) if i not in drop]
 
 
+def skip_kinds(found: dict[int, dict[str, Any]], kinds) -> dict[int, dict[str, Any]]:
+    """Leave out the questions of the given kinds (config ``verification_skip_kinds``; a speed setting)."""
+    kinds = set(kinds or ())
+    if not kinds:
+        return found
+    return {i: conflict for i, conflict in found.items() if conflict.get("kind") not in kinds}
+
+
+def is_detector_added(detection: dict[str, Any]) -> bool:
+    """A box the detector proposals added (no scene object of the VLM): its object id starts with ``det_``."""
+    return str(detection.get("object_id", "")).startswith("det_")
+
+
+def has_sign_box(detections: list[dict[str, Any]], class_groups: dict[str, str] | None) -> bool:
+    """Whether a frame has a traffic-sign box (whose type the pipeline asks)."""
+    groups = class_groups or {}
+    return any(groups.get(_label(d)) == SIGN_GROUP for d in detections)
+
+
+def is_sign_like(detection: dict[str, Any], class_groups: dict[str, str] | None) -> bool:
+    """A traffic sign, shop sign or billboard: its question also settles the fine class (billboard against shop
+    sign: 74.7% right with it, 66.0% without, replay of 2026-12-06), so it is always asked."""
+    label = _label(detection)
+    return (class_groups or {}).get(label) == SIGN_GROUP or label in SIGN_LOOKALIKES
+
+
+def skip_detector_added(found: dict[int, dict[str, Any]], detections: list[dict[str, Any]],
+                        kinds, class_groups: dict[str, str] | None = None) -> dict[int, dict[str, Any]]:
+    """Leave out the questions of the given kinds for boxes the detectors added (config
+    ``verification_skip_detector_added``; a speed setting), except for sign-like boxes. Such a box keeps its
+    label."""
+    kinds = set(kinds or ())
+    if not kinds:
+        return found
+    return {i: c for i, c in found.items()
+            if not (c.get("kind") in kinds and is_detector_added(detections[i])
+                    and not is_sign_like(detections[i], class_groups))}
+
+
+# Record files this process has written. A later conflict-check pass of the same run checks only the boxes still
+# present, so its records are merged into the file of the earlier pass: a box dropped in the earlier pass keeps
+# its record. A file left by an earlier process (a resumed run) is replaced, as before.
+_WRITTEN_RECORDS: set[str] = set()
+
+
+def _record_key(record: dict[str, Any]) -> tuple:
+    return (json.dumps(record.get("bbox")), record.get("kind"), record.get("label_before"),
+            json.dumps(record.get("candidates")))
+
+
+def write_records(path: Path, records: list[dict[str, Any]]) -> None:
+    """Write a frame's verification records; merge with the records this process wrote there before."""
+    path = Path(path)
+    if str(path) in _WRITTEN_RECORDS and path.exists():
+        try:
+            earlier = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            earlier = []
+        current = {_record_key(r): r for r in records}
+        merged = [current.pop(_record_key(r), r) for r in earlier if isinstance(r, dict)]
+        records = merged + [r for r in records if _record_key(r) in current]
+    path.write_text(json.dumps(records, indent=2), encoding="utf-8")
+    _WRITTEN_RECORDS.add(str(path))
+
+
+class _ReadWriteLock:
+    """Many shared holders or one exclusive holder; a waiting exclusive holder goes before new shared ones."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._shared = 0
+        self._exclusive = False
+        self._waiting = 0
+
+    def acquire_shared(self) -> None:
+        with self._cond:
+            while self._exclusive or self._waiting:
+                self._cond.wait()
+            self._shared += 1
+
+    def release_shared(self) -> None:
+        with self._cond:
+            self._shared -= 1
+            self._cond.notify_all()
+
+    def acquire_exclusive(self) -> None:
+        with self._cond:
+            self._waiting += 1
+            while self._exclusive or self._shared:
+                self._cond.wait()
+            self._waiting -= 1
+            self._exclusive = True
+
+    def release_exclusive(self) -> None:
+        with self._cond:
+            self._exclusive = False
+            self._cond.notify_all()
+
+
+# Kinds of request asked with nothing else in flight when frames are checked at once. A sign description is free
+# text (up to SIGN_DESCRIBE_TOKENS); batched with other frames' requests its wording drifted and, through the sign
+# classes it selects, changed a sign's label (2026-12-23). The short answers did not drift.
+EXCLUSIVE_KINDS = frozenset({"sign_describe"})
+
+
+class _ExclusiveKinds:
+    """A served model shared by frames checked at once: requests of EXCLUSIVE_KINDS run alone, as they do when one
+    frame is checked at a time; all other requests run side by side."""
+
+    def __init__(self, model: Any) -> None:
+        object.__setattr__(self, "_model", model)
+        object.__setattr__(self, "_lock", _ReadWriteLock())
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._model, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._model, name, value)
+
+    def infer(self, *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("kind") in EXCLUSIVE_KINDS:
+            self._lock.acquire_exclusive()
+            try:
+                return self._model.infer(*args, **kwargs)
+            finally:
+                self._lock.release_exclusive()
+        self._lock.acquire_shared()
+        try:
+            return self._model.infer(*args, **kwargs)
+        finally:
+            self._lock.release_shared()
+
+
 def run_conflict_check(
     config: Any,
     image_paths: list[Path],
@@ -1103,11 +1251,26 @@ def run_conflict_check(
         )
         for image_path in image_paths
     }
-    targets = {path: found for path, found in targets.items() if found}
+    params = getattr(config, "pipeline", None)
+    targets = {
+        path: skip_detector_added(
+            skip_kinds(found, getattr(params, "verification_skip_kinds", ())),
+            detections_by_image.get(path.name, []),
+            getattr(params, "verification_skip_detector_added", ()),
+            class_groups,
+        )
+        for path, found in targets.items()
+    }
+    # A frame stays in the loop when it has a question, or a sign box whose type is asked (sign types never depend
+    # on other questions being asked).
+    targets = {
+        path: found for path, found in targets.items()
+        if found or (sign_classes and has_sign_box(detections_by_image.get(path.name, []), class_groups))
+    }
     total = sum(len(found) for found in targets.values())
     counts = {"checked": 0, "dropped": 0}
 
-    if not total:
+    if not targets:
         logger.info("Conflict check: no conflicting boxes.")
         return counts
 
@@ -1115,114 +1278,131 @@ def run_conflict_check(
 
     out_dir = Path(config.paths.outputs) / "conflict_check"
     counts["sign_type_changed"] = 0
-    embedder = None
-    sign_names: list[str] = []
-    sign_vectors = None
+    sign_index: dict[str, Any] = {}
+    lock = threading.Lock()
     class_groups = class_groups or {}
     model = create_scene_model(config)
     logger.info("Conflict check: {} box(es) in {} image(s).", total, len(targets))
+    # Scheduling only (the questions and their parsing do not change): questions of one frame in flight at once,
+    # and frames checked at once, for a served VLM.
+    served = getattr(model, "parallel_requests", False)
+    question_workers = max(1, int(getattr(params, "verification_parallel_questions", PARALLEL_QUESTIONS)))
+    frame_workers = max(1, int(getattr(params, "verification_parallel_frames", 1))) if served else 1
+    if frame_workers > 1:
+        model = _ExclusiveKinds(model)
+
+    def sign_index_once():
+        with lock:
+            if not sign_index:
+                embedder, names, vectors = _sign_index(config, sign_classes)
+                sign_index.update(embedder=embedder, names=names, vectors=vectors)
+        return sign_index["embedder"], sign_index["names"], sign_index["vectors"]
+
+    def check_frame(image_path: Path, conflicts: dict[int, dict[str, Any]]) -> dict[str, int]:
+        detections = detections_by_image[image_path.name]
+        answers: dict[int, str | None] = {}
+        raw: dict[int, list[str | None]] = {}
+        done = {"checked": 0, "dropped": 0, "sign_type_changed": 0}
+
+        with Image.open(image_path) as image:
+            crops = {
+                i: make_crop(
+                    image,
+                    _box(detections[i]),
+                    out_dir / "crops" / f"{image_path.stem}_box{i}.png",
+                    conflict.get("min_window", 0),
+                )
+                for i, conflict in conflicts.items()
+            }
+
+        def ask(i: int) -> tuple[str | None, list[str | None]]:
+            conflict = conflicts[i]
+            try:
+                return _consistent_answer(
+                    model,
+                    crops[i],
+                    conflict["candidates"],
+                    conflict.get("kind"),
+                    conflict.get("extra"),
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Conflict check failed for a box in '{}': {}",
+                    image_path.name,
+                    exc,
+                )
+                return None, []
+
+        # A served model (vLLM) answers many questions side by side;
+        # the in-process HF backends are asked one at a time.
+        workers = question_workers if served else 1
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                results = dict(zip(conflicts, pool.map(ask, conflicts)))
+        else:
+            results = {i: ask(i) for i in conflicts}
+        for i, (answer, replies) in results.items():
+            answers[i] = answer
+            if replies:
+                raw[i] = replies
+
+        kept = decide(detections, conflicts, answers, class_ids, class_groups)
+        for i, replies in raw.items():
+            detections[i]["conflict_check"]["replies"] = replies
+        done["checked"] += len(conflicts)
+        done["dropped"] += len(detections) - len(kept)
+        detections_by_image[image_path.name] = kept
+
+        if sign_classes and any(
+            class_groups.get(_label(d)) == SIGN_GROUP for d in kept
+        ):
+            embedder, sign_names, sign_vectors = sign_index_once()
+            try:
+                with Image.open(image_path) as image:
+                    done["sign_type_changed"] += check_sign_types(
+                        model,
+                        embedder,
+                        image,
+                        image_path.stem,
+                        kept,
+                        class_groups,
+                        {n: sign_classes[n] for n in sign_names},
+                        class_ids,
+                        out_dir,
+                        sign_vectors,
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Sign type check failed in '{}': {}",
+                    image_path.name,
+                    exc,
+                )
+
+        write_records(
+            out_dir / f"{image_path.stem}.json",
+            [
+                {
+                    "label": _label(d),
+                    "bbox": d.get("bbox"),
+                    **d["conflict_check"],
+                }
+                for d in detections
+                if "conflict_check" in d
+            ],
+        )
+        return done
 
     try:
         model.load()
         model.max_new_tokens = ANSWER_TOKENS
-
-        for image_path, conflicts in targets.items():
-            detections = detections_by_image[image_path.name]
-            answers: dict[int, str | None] = {}
-            raw: dict[int, list[str | None]] = {}
-
-            with Image.open(image_path) as image:
-                crops = {
-                    i: make_crop(
-                        image,
-                        _box(detections[i]),
-                        out_dir / "crops" / f"{image_path.stem}_box{i}.png",
-                        conflict.get("min_window", 0),
-                    )
-                    for i, conflict in conflicts.items()
-                }
-
-            def ask(i: int) -> tuple[str | None, list[str | None]]:
-                conflict = conflicts[i]
-                try:
-                    return _consistent_answer(
-                        model,
-                        crops[i],
-                        conflict["candidates"],
-                        conflict.get("kind"),
-                        conflict.get("extra"),
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "Conflict check failed for a box in '{}': {}",
-                        image_path.name,
-                        exc,
-                    )
-                    return None, []
-
-            # A served model (vLLM) answers many questions side by side;
-            # the in-process HF backends are asked one at a time.
-            workers = PARALLEL_QUESTIONS if getattr(model, "parallel_requests", False) else 1
-            if workers > 1:
-                with ThreadPoolExecutor(max_workers=workers) as pool:
-                    results = dict(zip(conflicts, pool.map(ask, conflicts)))
-            else:
-                results = {i: ask(i) for i in conflicts}
-            for i, (answer, replies) in results.items():
-                answers[i] = answer
-                if replies:
-                    raw[i] = replies
-
-            kept = decide(detections, conflicts, answers, class_ids, class_groups)
-            for i, replies in raw.items():
-                detections[i]["conflict_check"]["replies"] = replies
-            counts["checked"] += len(conflicts)
-            counts["dropped"] += len(detections) - len(kept)
-            detections_by_image[image_path.name] = kept
-
-            if sign_classes and any(
-                class_groups.get(_label(d)) == SIGN_GROUP for d in kept
-            ):
-                if embedder is None:
-                    embedder, sign_names, sign_vectors = _sign_index(
-                        config, sign_classes,
-                    )
-                try:
-                    with Image.open(image_path) as image:
-                        counts["sign_type_changed"] += check_sign_types(
-                            model,
-                            embedder,
-                            image,
-                            image_path.stem,
-                            kept,
-                            class_groups,
-                            {n: sign_classes[n] for n in sign_names},
-                            class_ids,
-                            out_dir,
-                            sign_vectors,
-                        )
-                except Exception as exc:
-                    logger.warning(
-                        "Sign type check failed in '{}': {}",
-                        image_path.name,
-                        exc,
-                    )
-
-            (out_dir / f"{image_path.stem}.json").write_text(
-                json.dumps(
-                    [
-                        {
-                            "label": _label(d),
-                            "bbox": d.get("bbox"),
-                            **d["conflict_check"],
-                        }
-                        for d in detections
-                        if "conflict_check" in d
-                    ],
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
+        if frame_workers > 1:
+            with ThreadPoolExecutor(max_workers=frame_workers) as pool:
+                done_all = list(pool.map(lambda item: check_frame(*item), targets.items()))
+        else:
+            done_all = [check_frame(path, conflicts) for path, conflicts in targets.items()]
+        for done in done_all:
+            for k, v in done.items():
+                counts[k] += v
     finally:
         model.unload()
 

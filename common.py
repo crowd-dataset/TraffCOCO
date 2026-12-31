@@ -57,7 +57,9 @@ def get_configs(entry_name: str, config_file_name: str = 'config', config_defaul
     """
     # check if config file is updated
     if not check_config():
-        sys.exit()
+        # A non-zero exit, so that a job runner (tools/rerun/run.sh) sees the failure: a plain sys.exit() ended
+        # a test run with "EXIT 0" on 2026-12-06 while nothing had run.
+        sys.exit(2)
     try:
         with open(os.path.join(root_dir, config_file_name)) as f:
             content = json.load(f)

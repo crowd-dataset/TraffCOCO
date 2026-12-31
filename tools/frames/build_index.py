@@ -21,8 +21,9 @@ import time
 from pathlib import Path
 
 BASE = "https://files.mobility-squad.com/"
-# The folders that hold videos (checked 2026-12-05): the aliases "others" and
-# "tuecoco" list no video at their top level.
+# The folders that hold videos. Videos move between them (the videos of tue3
+# went to "tuecoco" in December 2026), so build the index again before a large
+# read: a frame of a moved video fails with "no frame".
 ALIASES = ("tue5", "tue4", "tue3", "others", "tuecoco")
 
 

@@ -5,7 +5,7 @@
 the video ID, its first eight hex digits read as a fraction of 2**32
 (``video_bucket``); below 0.8 is train, below 0.9 validation, otherwise test.
 
-**v2, decided by Shadab on 2026-12-05 (decisions Q12 and Q14).** 96% of the
+**v2, decided by Shadab on 2026-12-05.** 96% of the
 v1 test videos come from an uploader channel that also has training videos,
 so whole channels are held out instead (``select_gold_channels``). The rule
 in one paragraph:
@@ -47,7 +47,7 @@ In detail:
    supply its quota (100 candidates); all others are the test pool (quota
    600). "Within the caps" means at most 3 frames per video and one channel
    giving at most 30 test (5% of 600) or 10 development (10% of 100) frames;
-   the per-country limit is raised as far as needed (decision Q12), since
+   the per-country limit is raised as far as needed, since
    holding out more channels cannot add countries to a continent.
 5. Videos of held-out channels are ``test``, wherever they were filmed; all
    other videos are ``train`` when ``video_bucket`` is below 0.9 and ``val``
@@ -58,9 +58,10 @@ The held-out channels are listed in ``dataset/lists/gold_channels_v2.txt``
 whose channel is unknown (``None`` in the mapping) cannot be held out; the
 sampling lists leave them out altogether.
 
-The export in ``main.py`` still uses v1. Before any release it must use v2
-(task J2): it needs the video-to-channel map of ``mapping.csv`` and the
-held-out channel list, and calls ``split_of_video_v2``.
+The export in ``main.py`` uses v2 when the config key ``sampler.gold_channels``
+names the held-out channel list (``annotation_pipeline/configs/gold_channels_v2.txt``):
+``split_by_channel`` in ``annotation_pipeline/pipeline/frame_location.py`` is the
+same rule as ``split_of_video_v2``. Without the key it uses v1.
 """
 
 import hashlib

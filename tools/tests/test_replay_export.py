@@ -388,6 +388,59 @@ def test_command_line_writes_the_report(tmp_path):
         assert (tmp_path / "cli" / name).exists(), name
 
 
+def test_grounding_retry_boxes_can_be_left_out(tmp_path):
+    run, _, coco = baseline(tmp_path)
+    retry = run / "outputs" / "locate_anything" / "retry"
+    retry.mkdir(parents=True)
+    # The retry found the car (object 1) and the streetlight (object 7); one reply matched no scene object.
+    (retry / f"{STEM}_missing_classes_parsed.json").write_text(json.dumps([
+        {"object_id": 1, "bbox": [100, 400, 300, 520]}, {"object_id": "7", "bbox": LAMP}, {"object_id": None}]))
+    same, again = run_replay(run, tmp_path / "with_retry")
+    assert rx.compare_exports(coco, again)[0]["identical_in_every_field"] == 8  # without the option: unchanged
+    replay, without = run_replay(run, tmp_path / "without_retry", drop_grounding_retry=True)
+    assert replay.counts["annotation"]["grounding_retry_dropped"] == 2
+    assert without["info"]["replay"]["drop_grounding_retry"] is True and "drop_grounding_retry" not in \
+        again["info"]["replay"]
+    names = names_by_box(without)
+    assert (FRAME, xywh(LAMP)) not in names  # only the retry had found it, and no detector
+    car = [a for a in without["annotations"] if tuple(a["bbox"]) == xywh(CAR)]
+    assert len(car) == 1 and car[0]["source"] == "yolo26x"  # the detector's box comes back in the fusion
+    assert {k: v for k, v in names.items() if k[1] not in (xywh(LAMP), xywh(CAR))} == {
+        k: v for k, v in names_by_box(coco).items() if k[1] not in (xywh(LAMP), xywh(CAR))}
+
+
+def test_scene_follow_up_boxes_can_be_left_out(tmp_path):
+    run, _, coco = baseline(tmp_path)
+    cache = run / "outputs" / "scene_cache"
+    (cache / "raw").mkdir(parents=True)
+    (cache / "parsed").mkdir(parents=True)
+    first = [{"object_id": 2, "observed_object": "pedestrian", "description": "man on a bike"},
+             {"object_id": 3, "observed_object": "motorcycle", "description": "red motorcycle"},
+             {"object_id": 3, "observed_object": "motorcycle", "description": "red motorcycle"}]
+    # The first answer was stopped inside its fourth entry; the follow-up added the car and the streetlight.
+    (cache / "raw" / f"{STEM}.txt").write_text("```json\n" + json.dumps(first)[:-1] + ', {"observed_object": "ca')
+    (cache / "raw" / f"{STEM}_follow_up.txt").write_text(json.dumps([
+        {"observed_object": "Car", "description": "white car "}, {"observed_object": "streetlight", "description": ""},
+        {"observed_object": "pedestrian", "description": "man on a bike"}]))
+    (cache / "parsed" / f"{STEM}.json").write_text(json.dumps(first[:2] + [
+        {"object_id": 1, "observed_object": "car", "description": "white car"},
+        {"object_id": 7, "observed_object": "streetlight", "description": ""},
+        {"object_id": 9, "observed_object": "car", "description": "car, parked", "sweep": True}]))
+    replay, without = run_replay(run, tmp_path / "without_follow_up", drop_scene_follow_up=True)
+    assert replay.follow_up_objects(run / "random_frames" / FRAME) == {1, 7}
+    assert replay.follow_up_objects(run / "random_frames" / "plain.png") == set()  # no follow-up was asked
+    assert replay.counts["annotation"]["scene_follow_up_dropped"] == 2
+    assert without["info"]["replay"]["drop_scene_follow_up"] is True
+    names = names_by_box(without)
+    assert (FRAME, xywh(LAMP)) not in names  # only the follow-up's object had it, and no detector
+    car = [a for a in without["annotations"] if tuple(a["bbox"]) == xywh(CAR)]
+    assert len(car) == 1 and car[0]["source"] == "yolo26x"  # the detector's box comes back in the fusion
+    assert {k: v for k, v in names.items() if k[1] not in (xywh(LAMP), xywh(CAR))} == {
+        k: v for k, v in names_by_box(coco).items() if k[1] not in (xywh(LAMP), xywh(CAR))}
+    _, again = run_replay(run, tmp_path / "with_follow_up")
+    assert rx.compare_exports(coco, again)[0]["identical_in_every_field"] == 8  # without the option: unchanged
+
+
 if __name__ == "__main__":
     failed = 0
     for name, test in sorted(globals().items()):
@@ -401,3 +454,21 @@ if __name__ == "__main__":
                     traceback.print_exc()
                     print("FAIL", name)
     sys.exit(1 if failed else 0)
+
+
+def test_a_detector_can_be_left_out(tmp_path):
+    run, _, coco = baseline(tmp_path)
+    replay, without = run_replay(run, tmp_path / "without_yolo", drop_detectors=["yolo26x"])
+    assert without["info"]["replay"]["drop_detectors"] == ["yolo26x"]
+    assert not any(a.get("source") == "yolo26x" for a in without["annotations"])
+    assert any(a.get("source") == "yolo26x" for a in coco["annotations"])
+    _, again = run_replay(run, tmp_path / "with_yolo", drop_detectors=[])
+    assert rx.compare_exports(coco, again)[0]["identical_in_every_field"] == 8  # empty list: unchanged
+
+
+def test_masks_can_be_left_out(tmp_path):
+    run, _, coco = baseline(tmp_path)
+    replay, without = run_replay(run, tmp_path / "without_masks", off=["masks"])
+    assert len(without["annotations"]) >= 1
+    assert all(a.get("sam_score") is None for a in without["annotations"])
+    assert any(a.get("sam_score") == 0.9 for a in coco["annotations"])

@@ -10,11 +10,6 @@ import json
 import sys
 from collections import Counter, defaultdict
 
-gt = json.load(open(sys.argv[1]))
-pred = {}
-for p in sys.argv[3:]:
-    pred.update(json.load(open(p)))
-
 V = "object--traffic-light--"
 FAMILIES = {
     # family: (Vistas name prefixes in it, {our fine/box name: allowed Vistas name suffixes})
@@ -121,10 +116,13 @@ def iou(a, b):
     return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i + 1e-9)
 
 
-res = {}
-for fam, (prefixes, rules) in FAMILIES.items():
+def match_family(gt, pred, fam):
+    """Greedy IoU >= 0.5 matching of the boxes that make a claim in the family to its Vistas boxes.
+
+    Returns {frame: [right, matched]} and the confusion {claimed name: {Vistas name: count}}."""
+    prefixes, rules = FAMILIES[fam]
     conf = defaultdict(Counter)
-    right = n = 0
+    per_frame = {}
     for fr, P in pred.items():
         if fr not in gt:
             continue
@@ -138,6 +136,7 @@ for fam, (prefixes, rules) in FAMILIES.items():
             reverse=True,
         )
         taken = set()
+        right = n = 0
         for v, pi, gi in pairs:
             if v < 0.5:
                 break
@@ -150,12 +149,30 @@ for fam, (prefixes, rules) in FAMILIES.items():
             conf[c][name] += 1
             n += 1
             right += name in rules[c]
-    res[fam] = {"matched": n, "right": right, "confusion": {k: dict(v) for k, v in conf.items()}}
-json.dump(res, open(sys.argv[2], "w"), indent=1)
-for fam, r in res.items():
-    print(f"\n## {fam}: {r['right']}/{r['matched']} = {100 * r['right'] / max(1, r['matched']):.1f}%")
-    for c, row in sorted(r["confusion"].items(), key=lambda kv: -sum(kv[1].values())):
-        tot = sum(row.values())
-        ok = sum(v for k, v in row.items() if k in FAMILIES[fam][1][c])
-        parts = ", ".join(f"{k.split('--')[-1]} {v}" for k, v in sorted(row.items(), key=lambda kv: -kv[1]))
-        print(f"   {c:28s} {ok:5d}/{tot:<5d} {100 * ok / tot:5.1f}%   [{parts}]")
+        per_frame[fr] = [right, n]
+    return per_frame, conf
+
+
+def main():
+    gt = json.load(open(sys.argv[1]))
+    pred = {}
+    for p in sys.argv[3:]:
+        pred.update(json.load(open(p)))
+    res = {}
+    for fam in FAMILIES:
+        per_frame, conf = match_family(gt, pred, fam)
+        n = sum(v[1] for v in per_frame.values())
+        right = sum(v[0] for v in per_frame.values())
+        res[fam] = {"matched": n, "right": right, "confusion": {k: dict(v) for k, v in conf.items()}}
+    json.dump(res, open(sys.argv[2], "w"), indent=1)
+    for fam, r in res.items():
+        print(f"\n## {fam}: {r['right']}/{r['matched']} = {100 * r['right'] / max(1, r['matched']):.1f}%")
+        for c, row in sorted(r["confusion"].items(), key=lambda kv: -sum(kv[1].values())):
+            tot = sum(row.values())
+            ok = sum(v for k, v in row.items() if k in FAMILIES[fam][1][c])
+            parts = ", ".join(f"{k.split('--')[-1]} {v}" for k, v in sorted(row.items(), key=lambda kv: -kv[1]))
+            print(f"   {c:28s} {ok:5d}/{tot:<5d} {100 * ok / tot:5.1f}%   [{parts}]")
+
+
+if __name__ == "__main__":
+    main()
