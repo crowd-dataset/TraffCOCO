@@ -40,3 +40,20 @@ def test_single_city_video_and_unknown_frames(tmp_path):
     assert f.lookup("_e0RQL7NJZg_40.png")["time_of_day"] == "day"
     assert f.lookup("notinmapping_5.png") is None
     assert f.lookup("frankfurt_000000_000294_leftImg8bit.png") is None
+
+
+def test_channel_of_each_video_when_the_mapping_has_channels(tmp_path):
+    path = tmp_path / "mapping.csv"
+    path.write_text(
+        "id,locality,state,country,iso3,continent,videos,time_of_day,start_time,end_time,channel\n"
+        '1,Toronto,ON,Canada,CAN,North America,"[_e0RQL7NJZg,ZCvpq5VklP0]","[[0],[0]]","[[10],[0]]","[[90],[50]]",'
+        '"[UCaaa,UCbbb]"\n'
+        '2,Volsk,,Russia,RUS,Europe,"[-3pa_-mGghI]","[[1]]","[[0]]","[[60]]","[None]"\n',
+        encoding="utf-8",
+    )
+    locations = FrameLocations(path)
+    assert locations.channel_of == {"_e0RQL7NJZg": "UCaaa", "ZCvpq5VklP0": "UCbbb", "-3pa_-mGghI": "None"}
+
+
+def test_no_channel_column_gives_no_channels(tmp_path):
+    assert _locations(tmp_path).channel_of == {}

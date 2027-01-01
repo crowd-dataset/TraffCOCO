@@ -103,6 +103,7 @@ def create_scene_model(config: PipelineConfig):
 
     if backend == "vllm":
         url = getattr(config.models, "vllm_url", None) or "http://127.0.0.1:8011/v1"
-        return model_cls(model_id, url=url)
+        message_format = getattr(config.models, "vllm_message_format", None) or "image_first"
+        return model_cls(model_id, url=url, scene_first_format=message_format)
 
     return model_cls(model_id)

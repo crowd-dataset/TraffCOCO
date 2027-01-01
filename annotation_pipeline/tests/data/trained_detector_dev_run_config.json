@@ -1,0 +1,201 @@
+{
+ "_about": "Configuration of the trained-detector configuration's development runs on 2026-12-31 (250 Vistas and 250 IDD development images; the same file for both), as the run folder held it after its patches. Machine paths are left out: the weights and the grounder they named are pinned by checksum in default.config.",
+ "_source_sha256": "a8c049e5a605e0cade8164742482fddd234b59f38e32ffc7a165e890b973bc7f",
+ "scene_understanding_backend": "vllm",
+ "scene_understanding_prompt": "scene_compact.txt",
+ "locate_anything_batch_size": 7,
+ "gemma_batch_size": 100,
+ "grounding_backend": "grounding_dino",
+ "segmentation_backend": "sam2",
+ "download_random_frames": false,
+ "run_scene_understanding": true,
+ "run_ontology_reasoning": true,
+ "run_prompt_builder": true,
+ "run_grounding": true,
+ "run_segmentation": true,
+ "run_annotation": true,
+ "run_semantic_verification": false,
+ "run_yolo_training": false,
+ "run_yolo_inference": false,
+ "save_intermediate_cache": true,
+ "save_pipeline_cache": true,
+ "save_raw_outputs": true,
+ "save_visualizations": true,
+ "num_images": 0,
+ "interval_seconds": 20,
+ "confidence_threshold": 0.3,
+ "max_objects_per_image": 50,
+ "benchmark": true,
+ "logger_level": "info",
+ "frames": "data",
+ "videos": "videos",
+ "mapping": "mapping.csv",
+ "base_url": "https://files.mobility-squad.com/",
+ "delete_downloaded_videos": true,
+ "local_output_root": "random_frames",
+ "DAY_NIGHTS": [
+  "Day",
+  "Night"
+ ],
+ "VEHICLES": [
+  "Car",
+  "Bus",
+  "Truck"
+ ],
+ "VIDEO_IDS": [],
+ "LOCATION_TREE": {},
+ "scene_understanding": {
+  "gemma_model_id": "google/gemma-3-12b-it",
+  "smolvlm_model_id": "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
+  "qwen_model_id": "Qwen/Qwen3-VL-8B-Instruct",
+  "gemma4_model_id": "",
+  "vllm_url": "http://127.0.0.1:8011/v1"
+ },
+ "ontology_reasoning": {
+  "embedding": {
+   "model_id": "BAAI/bge-base-en-v1.5",
+   "device": "cuda"
+  },
+  "save_index": true,
+  "rebuild_index": false,
+  "top_k": 10
+ },
+ "grounding": {
+  "locate_anything_model_id": "nvidia/LocateAnything-3B"
+ },
+ "segmentation": {
+  "sam2_model_id": "sam2.1_hiera_large"
+ },
+ "run_surface_segmentation": true,
+ "run_conflict_check": true,
+ "surface_segmentation": {
+  "model_id": "facebook/mask2former-swin-large-mapillary-vistas-semantic",
+  "max_side": 1280,
+  "classes": [],
+  "marking_classes": []
+ },
+ "detector_proposals": {
+  "enabled": true,
+  "mode": "replace",
+  "yolo_image_size": 1920,
+  "yolo_classes": {},
+  "panoptic_model_id": "facebook/mask2former-swin-large-mapillary-vistas-panoptic",
+  "panoptic_max_side": 1920,
+  "panoptic_classes": {},
+  "extra_groups": false,
+  "detectors": [
+   "trained"
+  ],
+  "trained_image_size": 1280,
+  "trained_classes": {
+   "car": [
+    "car",
+    0.25
+   ],
+   "truck": [
+    "truck",
+    0.15
+   ],
+   "bus": [
+    "city_bus",
+    0.3
+   ],
+   "motorcycle": [
+    "motorcycle",
+    0.6
+   ],
+   "person": [
+    "pedestrian",
+    0.25
+   ],
+   "rider": [
+    "motorcyclist",
+    0.35
+   ],
+   "traffic_light": [
+    "traffic_light_3_phase",
+    0.3
+   ],
+   "traffic_sign": [
+    "unreadable_traffic_sign",
+    0.6
+   ],
+   "commercial_sign": [
+    "billboard",
+    0.2
+   ],
+   "crosswalk": [
+    "zebra_crossing",
+    0.35
+   ],
+   "manhole": [
+    "manhole_cover",
+    0.35
+   ],
+   "bicycle": [
+    "bicycle",
+    0.1
+   ],
+   "animal": [
+    "wildlife_on_road",
+    0.9
+   ],
+   "other_vehicle": [
+    "auto_rickshaw",
+    0.2
+   ],
+   "ped_bike_signal": [
+    "pedestrian_signal",
+    0.4
+   ],
+   "camera": [
+    "traffic_camera",
+    0.1
+   ],
+   "traffic_cone": [
+    "traffic_cone",
+    0.2
+   ],
+   "temp_barrier": [
+    "construction_barrier",
+    0.6
+   ],
+   "arrow": [
+    "turn_arrow",
+    0.5
+   ],
+   "stop_line": [
+    "stop_line",
+    0.2
+   ],
+   "give_way": [
+    "give_way_line",
+    0.2
+   ],
+   "parking_meter": [
+    "parking_meter",
+    0.1
+   ],
+   "tram": [
+    "tram",
+    0.25
+   ],
+   "streetlight": [
+    "streetlight",
+    0.2
+   ]
+  }
+ },
+ "run_signal_type": true,
+ "run_light_state": true,
+ "run_occupant_check": true,
+ "run_two_wheeler": true,
+ "verification_skip_detector_added": [
+  "verify",
+  "mover_verify"
+ ],
+ "grounding_dino": {
+  "box_threshold": 0.4,
+  "text_threshold": 0.25
+ }
+}

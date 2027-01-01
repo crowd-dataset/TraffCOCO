@@ -188,9 +188,23 @@ class ModelsConfig:
     # in models/detection/detector_proposals.py.
     detector_proposals: Any = None
 
+    # Grounding DINO settings for models.grounding_backend "grounding_dino" (models/grounding/other_grounders.py);
+    # empty means the published defaults.
+    grounding_dino: Any = None
+
     # Scene VLM served by vLLM (scene_understanding_backend "vllm"):
     # scene_understanding.vllm_url.
     vllm_url: str = "http://127.0.0.1:8011/v1"
+
+    # Message format of the scene's first question on vLLM
+    # (scene_understanding.vllm_message_format): image_first (default),
+    # system_text or text_first; see models/vlm/vllm_client.py.
+    vllm_message_format: str = "image_first"
+
+    # Ask the scene VLM to list each kind of object once
+    # (scene_understanding.one_entry_per_kind; default off); see
+    # pipeline/scene_understanding.py, ONE_ENTRY_PER_KIND.
+    scene_one_entry_per_kind: bool = False
 
     # Signal-head classifier checkpoint (signal_type.checkpoint); empty
     # means annotation_pipeline/models/signal_type/signal_type.pt.
@@ -266,6 +280,11 @@ class RandomFrameSamplerConfig:
 
     location_tree: dict[str, Any]
 
+    # One held-out uploader channel per line (dataset/lists/gold_channels_v2.txt). When set, the dataset export
+    # splits by channel (tools/sampling/split.py, rule v2): videos of these channels are test, all others train
+    # or val. Empty keeps the old split by video hash (80/10/10).
+    gold_channels: str = ""
+
 # ============================================================================
 # Top-Level Configuration
 # ============================================================================
@@ -303,6 +322,30 @@ class PipelineParams:
 
     run_surface_segmentation: bool = False
     run_conflict_check: bool = True
+    # Verification question kinds not asked (a speed setting): "verify", "mover_verify", "extra_box",
+    # "competing_labels", "light_state", "rider_type". A box whose question is not asked keeps its label.
+    verification_skip_kinds: tuple = ()
+    # The same, only for boxes the detector proposals added (object id "det_..."), except for traffic signs,
+    # shop signs and billboards. The fast setting is ("verify", "mover_verify"); lamp and sign-type questions stay.
+    verification_skip_detector_added: tuple = ()
+    # Scheduling of the verification questions for a served VLM (the questions do not change): questions of one
+    # frame in flight at once, and frames checked at once.
+    verification_parallel_questions: int = 16
+    verification_parallel_frames: int = 1
+    # The single grounding retry per frame (targeted at scene objects without a box, or a replacement pass when a
+    # frame has too many boxes); false switches it off (for ablations).
+    grounding_retry: bool = True
+    # How scene objects are mapped to ontology classes: "embedding" (retrieval by embedding, reranked by the
+    # attributes) or "string" (the best word overlap of the object's name with the class names; for ablations).
+    ontology_matching: str = "embedding"
+    # Text read per traffic-sign box (sign_text_read.py): off by default; boxes whose shorter side is at least
+    # sign_text_min_side pixels are asked, sign_text_parallel_questions at a time. Shop signs, billboards and
+    # plates are never read.
+    read_sign_text: bool = False
+    sign_text_min_side: float = 24.0
+    sign_text_parallel_questions: int = 16
+    # Version tag written into every export's run_manifest.json (empty until a tier is released).
+    dataset_version: str = ""
     run_detector_proposals: bool = False
     run_signal_type: bool = True
     run_light_state: bool = True
@@ -575,7 +618,10 @@ def load_config(
             raw.get("surface_segmentation", {}).get("marking_classes", [])
         ),
         detector_proposals=dict(raw.get("detector_proposals", {})),
+        grounding_dino=dict(raw.get("grounding_dino", {})),
         vllm_url=raw["scene_understanding"].get("vllm_url", "http://127.0.0.1:8011/v1"),
+        vllm_message_format=raw["scene_understanding"].get("vllm_message_format", "image_first"),
+        scene_one_entry_per_kind=bool(raw["scene_understanding"].get("one_entry_per_kind", False)),
         signal_type_checkpoint=raw.get("signal_type", {}).get("checkpoint", ""),
         light_state_checkpoint=raw.get("light_state", {}).get("checkpoint", ""),
         two_wheeler_checkpoint=raw.get("two_wheeler", {}).get("checkpoint", ""),
@@ -619,6 +665,16 @@ def load_config(
 
         run_surface_segmentation=raw.get("run_surface_segmentation", False),
         run_conflict_check=raw.get("run_conflict_check", True),
+        verification_skip_kinds=tuple(raw.get("verification_skip_kinds", ()) or ()),
+        verification_skip_detector_added=tuple(raw.get("verification_skip_detector_added", ()) or ()),
+        verification_parallel_questions=int(raw.get("verification_parallel_questions", 16)),
+        verification_parallel_frames=int(raw.get("verification_parallel_frames", 1)),
+        grounding_retry=bool(raw.get("grounding_retry", True)),
+        ontology_matching=str(raw.get("ontology_matching", "embedding") or "embedding"),
+        read_sign_text=bool(raw.get("read_sign_text", False)),
+        sign_text_min_side=float(raw.get("sign_text_min_side", 24.0)),
+        sign_text_parallel_questions=int(raw.get("sign_text_parallel_questions", 16)),
+        dataset_version=str(raw.get("dataset_version", "") or ""),
         run_signal_type=raw.get("run_signal_type", True),
         run_light_state=raw.get("run_light_state", True),
         run_two_wheeler=raw.get("run_two_wheeler", True),
@@ -663,6 +719,8 @@ def load_config(
         local_output_root=raw["local_output_root"],
 
         day_nights=tuple(raw["DAY_NIGHTS"]),
+
+        gold_channels=raw.get("gold_channels", "") or "",
 
         vehicles=tuple(raw["VEHICLES"]),
 

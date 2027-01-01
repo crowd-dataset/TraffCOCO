@@ -32,6 +32,7 @@ from typing import Any
 from annotation_pipeline.cache.pipeline_cache import PipelineCache
 from annotation_pipeline.configs.settings import PipelineConfig
 from annotation_pipeline.models.vlm.base_vlm import BaseVLM
+from annotation_pipeline.pipeline.vlm_usage import infer_as
 from annotation_pipeline.prompts.load_prompt import load_prompt
 
 logger = CustomLogger(__name__)
@@ -83,6 +84,35 @@ SWEEP_OBJECTS = (
     ("traffic light", "traffic_signal", "three-lamp traffic signal for vehicles"),
     ("traffic sign", "traffic_sign", "traffic sign on a post or gantry"),
 )
+
+
+# Optional change of the scene instruction (scene_understanding.one_entry_per_kind, default off): ask for each kind
+# of object once. Repeated entries of one kind give the grounder the same phrase again, and its boxes all go to the
+# first of them, so the later entries cost answer tokens and get no box; they are also what stops many answers early.
+# Each pair is (text in the instruction, its replacement); every text must be in the instruction exactly once.
+ONE_ENTRY_PER_KIND = (
+    (
+        "15 identical bollards \u2192 ONE bollard\n",
+        "15 identical bollards \u2192 ONE bollard\n\n"
+        "List each kind of object once: if several objects of the same kind are visible, write one entry for that "
+        "kind, not one entry per object, even when they differ in colour, size or position.\n",
+    ),
+    (
+        "Keep separate entries when appearance or ACTIVE SIGNAL STATE differs,\nincluding different:\n",
+        "Keep separate entries only for different kinds of object or different\nACTIVE SIGNAL STATES, including "
+        "different:\n",
+    ),
+)
+
+
+def one_entry_per_kind(instruction: str) -> str:
+    """The scene instruction with the request to list each kind of object once."""
+
+    for old, new in ONE_ENTRY_PER_KIND:
+        if instruction.count(old) != 1:
+            raise ValueError(f"The scene instruction does not contain this text exactly once: {old!r}")
+        instruction = instruction.replace(old, new)
+    return instruction
 
 
 def sweep_objects(objects: list[dict]) -> list[dict]:
@@ -173,6 +203,8 @@ class SceneUnderstandingEngine:
             config.models.scene_understanding_prompt,
             prompts_dir=config.paths.prompts,
         )
+        if getattr(config.models, "scene_one_entry_per_kind", False):
+            self.scene_prompt = one_entry_per_kind(self.scene_prompt)
 
         logger.info(
             "Initialized SceneUnderstandingEngine ({})",
@@ -246,7 +278,9 @@ class SceneUnderstandingEngine:
         # Run VLM (batch inference)
         # --------------------------------------------------------------
 
-        result = self.model.infer(
+        result = infer_as(
+            self.model,
+            "scene_first",
             image_paths=image_paths,
             prompt=self.scene_prompt,
         )
@@ -467,7 +501,7 @@ class SceneUnderstandingEngine:
         paths = list(looping)
         prompt = FOLLOW_UP_PROMPT.format(max_objects=FOLLOW_UP_MAX_OBJECTS)
         try:
-            result = self.model.infer(image_paths=paths, prompt=prompt)
+            result = infer_as(self.model, "scene_follow_up", image_paths=paths, prompt=prompt)
         except Exception as exc:  # the first answers still stand
             logger.error("Follow-up questions failed for {} frame(s): {}", len(paths), exc)
             return {}
@@ -515,7 +549,9 @@ class SceneUnderstandingEngine:
         )
 
         try:
-            result = self.model.infer(
+            result = infer_as(
+                self.model,
+                "scene_follow_up",
                 image_paths=[image_path],
                 prompt=prompt,
             )

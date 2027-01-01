@@ -16,9 +16,9 @@ TraffCOCO labels everything on and beside the road in frames from the
 
 ## In short
 
-- **What.** A dataset of labelled traffic scenes from all over the world. [CROWD](https://github.com/crowd-dataset/crowd) has 84,038 dashcam videos from 10,735 places in 238 countries; one frame every 20 seconds gives 15 to 18 million frames. Labels are COCO-compatible boxes and masks over a 416-class traffic ontology, plus light states and sign text.
+- **What.** A dataset of labelled traffic scenes from all over the world. [CROWD](https://github.com/crowd-dataset/crowd) has 84,626 dashcam videos from 10,791 places in 238 countries (its mapping of 24 November 2026, from which the frame lists are drawn); one frame every 20 seconds gives 15 to 18 million frames. Labels are COCO-compatible boxes and masks over a 416-class traffic ontology, plus light states and sign text.
 - **How.** Nobody can hand-label millions of frames, so the labels are made by a *teacher*: a chain of open AI models that look at each frame, find and box every traffic object, check their own answers and fix what they get wrong. The teacher is slow (about 1.5 minutes per frame), so a fast *student* detector is trained on its labels to label the full set.
-- **How good.** Against labels drawn by people, the teacher's boxes are right 81% of the time on worldwide street images (Mapillary Vistas) and 77% on Indian roads (IDD), and it finds 69% and 63% of the objects. It beats every detector it was compared with, including the ones it is built from. Its fine labels (light state, who a signal is for, scooter or motorcycle, ...) are 92-99% right where people have labelled them.
+- **How good.** Against labels drawn by people, with detectors trained by others, the teacher's boxes are right 81% of the time on worldwide street images (Mapillary Vistas) and 77% on Indian roads (IDD), and it finds 69% and 63% of the objects; it beats every detector it was compared with, including the ones it is built from. With a detector trained on Vistas labels it scores higher still, but not higher than that detector alone: what it adds there is a fine class and a mask for each box (see [Results](#results)). Its fine labels (light state, who a signal is for, scooter or motorcycle, ...) are 92-99% right where people have labelled them.
 - **Where it stands.** The teacher works end to end and is measured. A first student, trained on teacher labels, matches the teacher on Vistas and comes within 0.03–0.04 F1 of the same detector trained on human labels. Labelling CROWD at full scale, checks by people on CROWD frames, and the public release are still to come; see [Project status](#project-status).
 - **Where to start.** Read [Key terms](#key-terms) and [How it works](#how-it-works), then [Results](#results). To run it, see [Getting started](#getting-started).
 
@@ -41,13 +41,13 @@ TraffCOCO labels everything on and beside the road in frames from the
 | **Teacher** | The slow, careful labelling pipeline in this repository (`main.py`). It makes the labels. |
 | **Student** | A fast detector (YOLO26) trained on the teacher's labels, to label millions of frames quickly (`training/`). |
 | **VLM** | Vision-language model: an AI model that looks at an image and answers in text. Here Qwen3-VL-8B or Gemma. It lists the objects in a frame and answers check questions about single boxes. |
-| **Grounding** | Turning a name ("red octagonal stop sign") into a box in the image. Done by LocateAnything-3B. |
+| **Grounding** | Turning a name ("red octagonal stop sign") into a box in the image. Done by MM-Grounding-DINO large in the trained-detector configuration, by LocateAnything-3B in the off-the-shelf one. |
 | **Ontology** | The list of 416 *fine classes* the teacher can use (`traffic_ontology_v2.json`), from `car` and `matatu` to `traffic_light_pedestrian_red` and `speed_limit_sign`. The export also groups them into 60 *box classes* (v3) for training detectors. |
 | **Coarse group** | What the scores compare: about 25 broad groups such as car, person, rider, traffic light, traffic sign. Public datasets label these, but not the fine classes. |
-| **Detector proposals** | Boxes from two ordinary street-scene detectors (YOLO26x, Mask2Former trained on Mapillary Vistas) that the teacher fuses with its own. |
+| **Detector proposals** | Boxes from a street-scene detector that the teacher fuses with its own: a YOLO26m trained on the Mapillary Vistas training labels (trained-detector configuration), or YOLO11x and Mask2Former trained by others (off-the-shelf configuration; its rerun used YOLO26x). |
 | **Verification** | After boxing, the VLM is asked about each box again on a cropped view ("is this a car, a van, a truck, or not a vehicle?"). Every question is asked twice with the answer options in opposite orders, and a box is changed only when both answers agree, because small VLMs tend to favour an option by its position. |
 | **Specialists** | Three small image classifiers that settle what the VLM cannot see at dashcam resolution: who a signal head is for, which lamp is lit, and motorcycle or scooter. Plus two rules: a person on a two-wheeler is its rider, and a person inside a vehicle is not a pedestrian. |
-| **Full / high-precision export** | Every run writes all its boxes (*full export*), and a second copy that keeps only boxes the teacher is confident about (*high-precision export*, about 90% right, fewer objects). |
+| **Full / high-precision export** | Every run writes all its boxes (*full export*), and a second copy that keeps only boxes the teacher is confident about (*high-precision export*, aimed at about 90% right, fewer objects). |
 | **IoU** | Intersection over union: how much two boxes overlap, from 0 (not at all) to 1 (identical). 0.5 is the usual bar for "same object". |
 | **Precision, recall, F1** | Precision: share of the teacher's boxes that match a human box. Recall: share of human boxes the teacher found. F1: their harmonic mean. |
 | **Held-out** | Images that were not used to build or tune anything they are tested with, so the score is fair. |
@@ -60,8 +60,8 @@ Each frame goes through these steps (`main.py`):
 
 1. **Describe.** A VLM lists every traffic-related object in the frame, with a short description, the light state of traffic lights, and for signs the exact text, its language and its English meaning.
 2. **Name.** Each object is matched to the closest of the 416 ontology classes (a text search with BGE embeddings and FAISS).
-3. **Box.** LocateAnything-3B draws a box for each named object.
-4. **Fuse with detectors.** YOLO26x and a Mask2Former model trained on Mapillary Vistas propose boxes for cars, people, signs, lights, trucks, buses and a few more. Where a detector agrees with the teacher, the detector's tighter box is kept with the teacher's finer label; detector boxes the teacher missed are added; teacher boxes of these groups that no detector confirms are dropped.
+3. **Box.** MM-Grounding-DINO large draws a box for each named object.
+4. **Fuse with detectors.** A YOLO26m trained on Vistas labels proposes boxes for its 24 groups. Where a detector agrees with the teacher, the detector's tighter box is kept with the teacher's finer label; detector boxes the teacher missed are added; teacher boxes of these groups that no detector confirms are dropped.
 5. **Verify.** The VLM is asked about each box on a crop, in two option orders (see [Key terms](#key-terms)), and may relabel or drop it.
 6. **Specialists.** Classifiers decide who each signal head is for (Vistas-trained), which lamp is lit (Bosch-trained) and motorcycle or scooter (FGVD-trained); rules turn people on two-wheelers into riders and drop people seen inside vehicles.
 7. **Masks and surfaces.** SAM 2.1 draws a mask for every box, and a Mask2Former model labels the road surface per pixel (road, sidewalk, curb, bike lane, crossings, markings, ...). Both are also used to drop implausible boxes.
@@ -71,8 +71,8 @@ Each frame goes through these steps (`main.py`):
 flowchart LR
     F[CROWD frame<br/>every 20 s] --> S[1 Describe<br/>scene VLM]
     S --> O[2 Name<br/>416-class ontology]
-    O --> G[3 Box<br/>LocateAnything-3B]
-    G --> D[4 Fuse<br/>YOLO26x +<br/>Mask2Former]
+    O --> G[3 Box<br/>MM-Grounding-DINO-L]
+    G --> D["4 Fuse<br/>YOLO26m, Vistas-trained"]
     D --> V[5 Verify<br/>VLM per box,<br/>two option orders]
     V --> X[6 Specialists<br/>signal type, lamp state,<br/>two-wheeler, riders, occupants]
     X --> M[7 SAM 2.1 masks]
@@ -82,42 +82,129 @@ flowchart LR
     E --> T[Student<br/>YOLO26]
 ```
 
+The off-the-shelf configuration uses LocateAnything-3B in step 3 and YOLO11x with Mask2Former in step 4.
+
 The teacher is then checked against human labels on four public datasets (next section; how in [evaluation/README.md](evaluation/README.md)). Each step is described in detail under [Reference](#pipeline-stages-in-detail).
 
 ## Results
 
-*Measured 29 November to 5 December 2026. Every number below, with how it was made and its history, is in [docs/results.md](docs/results.md).*
+*Two configurations are reported; every number below, with how it was made and its history, is in
+[docs/results.md](docs/results.md).*
 
-**How to read the numbers.** The teacher's boxes are compared with boxes that **people drew** on public datasets. A box counts as right when it has the same coarse group (car, person, rider, traffic light, traffic sign, billboard, crosswalk, ...) as a human box and overlaps it by IoU 0.5 or more. *Precision* is the share of the teacher's boxes that are right, *recall* the share of the human boxes the teacher found, and *F1* combines both (higher is better; 1.0 is perfect). Six other detectors are scored the same way. Each of them is given the score threshold that gives its best F1 on the test images themselves, which favours them; the teacher gets no such help. See [Key terms](#key-terms) for the words used here.
+- **Off-the-shelf detectors:** the pipeline takes its proposals from detectors trained by others (YOLO11x on COCO,
+  Mask2Former on Mapillary Vistas) and its boxes from LocateAnything-3B. No detector is trained by us; human labels
+  are used only to fit thresholds and the high-precision gate (200 Vistas images). Its numbers are those of the
+  YOLO11x run (a full rerun with YOLO26x is in docs/results.md). The ablations, the student and the robustness tests
+  were made with it.
+- **Trained detector:** the proposals come from a YOLO26m that we trained on the human labels of the Vistas training
+  split, and the boxes from MM-Grounding-DINO large; the scene stage was run again with the code frozen in December.
+  This version labels the dataset. Its test sets were scored once; 200 of the test images had been used before to
+  compare the two grounders, and the scores without them are under the table.
 
-| Test set | What it tests | Precision | Recall | F1 | Best baseline F1 |
+**How to read the numbers.** The teacher's boxes are compared with boxes that **people drew** on public datasets. A box counts as right when it has the same coarse group (car, person, rider, traffic light, traffic sign, billboard, crosswalk, ...) as a human box and overlaps it by IoU 0.5 or more. *Precision* is the share of the teacher's boxes that are right, *recall* the share of the human boxes the teacher found, and *F1* combines both (higher is better; 1.0 is perfect). Thirteen other detectors are scored the same way, and the trained detector alone. Each baseline is given the score threshold that gives its best F1 on the test images themselves, which favours it; the pipeline and the trained detector alone get no such help (the trained detector alone is also shown at two score thresholds fixed beforehand on development images). See [Key terms](#key-terms) for the words used here.
+
+<!-- boxes against human labels, two configurations: start -->
+
+### Boxes against human labels
+
+Mapillary Vistas: 1361 images; IDD: 500 images (all frames, all groups). Precision and recall in percent. The best value of each column is in bold. Generated by `evaluation/score_table.py` from the stored results of `evaluation/score_runs.py`.
+
+| Method | Trained on | Vistas all sizes F1 | Vistas >= 24 px P / R / F1 | IDD all sizes F1 | IDD >= 24 px P / R / F1 |
 |---|---|---|---|---|---|
-| Mapillary Vistas, 1,397 held-out images (worldwide) | boxes, objects >= 24 px | **81.1%** | **69.2%** | **0.747** | 0.727 (YOLO11x + Mask2Former, trained on Vistas) |
-| IDD, 500 frames (India; no part of the pipeline trained on it) | boxes, objects >= 24 px | **77.3%** | **63.3%** | **0.696** | 0.643 (Mask2Former) |
-| Same, high-precision export | boxes, objects >= 24 px | 90.0% / 85.8% | 56.4% / 46.8% | 0.693 / 0.605 | – |
+| Grounding DINO-B | open vocabulary | 0.337 | 65.3 / 39.0 / 0.488 | 0.397 | 45.8 / 47.3 / 0.465 |
+| OWLv2-B | open vocabulary | 0.394 | 54.3 / 56.6 / 0.554 | 0.480 | 64.0 / 52.6 / 0.577 |
+| YOLO-World-X | open vocabulary | 0.487 | 68.9 / 58.3 / 0.632 | 0.452 | 50.7 / 55.0 / 0.528 |
+| OWLv2-L | open vocabulary | 0.356 | 37.6 / 51.2 / 0.433 | 0.511 | 66.5 / 60.3 / 0.632 |
+| MM-Grounding-DINO-L | open vocabulary | 0.400 | 45.4 / 53.6 / 0.491 | 0.392 | 45.3 / 45.6 / 0.455 |
+| LLMDet-L | open vocabulary | 0.382 | 44.2 / 56.5 / 0.496 | 0.355 | 30.7 / 58.8 / 0.404 |
+| Florence-2-L | open vocabulary | 0.185 | 17.2 / 35.4 / 0.231 | 0.238 | 20.1 / 42.7 / 0.274 |
+| YOLOE-26x | open vocabulary | 0.437 | 67.6 / 55.2 / 0.608 | 0.533 | 69.7 / 61.1 / 0.651 |
+| YOLO11x | COCO | 0.415 | 80.1 / 46.5 / 0.588 | 0.462 | 58.0 / 48.9 / 0.531 |
+| YOLO26x | COCO | 0.425 | 78.7 / 47.4 / 0.592 | 0.477 | 59.2 / 50.2 / 0.544 |
+| Mask2Former Swin-L | Vistas | 0.530 | 73.2 / 68.2 / 0.706 | 0.541 | 71.5 / 58.4 / 0.643 |
+| YOLO11x + Mask2Former (per-group NMS) | COCO, Vistas | 0.553 | 71.6 / 73.9 / 0.727 | 0.545 | 69.4 / 59.7 / 0.642 |
+| YOLO26x + Mask2Former (per-group NMS) | COCO, Vistas | 0.556 | 73.2 / 72.2 / 0.727 | 0.546 | 69.9 / 59.3 / 0.641 |
+| Trained detector alone (YOLO26m) | Vistas training labels | 0.634 | 83.2 / **80.4** / 0.818 | 0.618 | 80.8 / **66.3** / 0.729 |
+| Trained detector alone, score >= 0.25 | Vistas training labels | **0.636** | 84.7 / 79.8 / **0.822** | 0.617 | 81.7 / 65.7 / 0.728 |
+| Trained detector alone, score >= 0.40 | Vistas training labels | 0.622 | 88.3 / 76.5 / 0.820 | 0.604 | 86.0 / 62.2 / 0.722 |
+| TraffCOCO, off-the-shelf detectors | COCO, Vistas (its detectors) | 0.557 | 81.1 / 69.3 / 0.747 | 0.594 | 77.3 / 63.3 / 0.696 |
+| TraffCOCO, off-the-shelf detectors, high precision | COCO, Vistas (its detectors) | 0.472 | **89.9** / 56.4 / 0.693 | 0.510 | 85.8 / 46.8 / 0.605 |
+| TraffCOCO, trained detector | Vistas training labels (its detector) | 0.618 | 84.6 / 76.9 / 0.806 | **0.621** | 82.7 / 65.9 / **0.734** |
+| TraffCOCO, trained detector, high precision | Vistas training labels (its detector) | 0.596 | 89.1 / 70.9 / 0.790 | 0.575 | **86.8** / 59.1 / 0.703 |
 
-- **The teacher beats the detectors it is built on**, on their own training domain (Vistas, +0.020 F1) and by more out of domain (IDD, +0.054 F1). Both leads hold in every one of 2,000 paired bootstrap resamples of the images (95% intervals: +0.015 to +0.025 and +0.039 to +0.068).
-- **At the same recall it is far more precise:** where the merged detectors reach the teacher's recall, their precision is 75.6% on Vistas (teacher 81.1%) and 64.1% on IDD (teacher 77.3%).
-- **Where the gain comes from:** the detector proposals alone reach F1 0.731 on Vistas and 0.611 on IDD. Verification removes 25% (Vistas) and 61% (IDD) of the wrong detector boxes while losing 3–6% of the right ones, and 6–11% of the teacher's right boxes come from the VLM path alone. So the VLM adds little where the detector was trained (Vistas) and much where it was not (IDD). Details in [docs/results.md](docs/results.md).
-- **Without the detectors** (detector-off ablation), the VLM path alone:
-  - **IDD:** F1 0.598, close to the detector proposals (0.611) and at much higher precision (76% against 63%).
-  - **Vistas:** F1 0.579, well behind the proposals (0.731); Mask2Former was trained on Vistas.
-  - **Together:** the two are best on both sets (0.747 and 0.696), ahead in every bootstrap resample. The VLM path matters most where the detectors are out of domain. Details in [docs/results.md](docs/results.md).
-- **Student:**
-  - **Setup:** YOLO26m trained on the teacher's labels of 2,000 Vistas training images.
-  - **Vistas:** F1 0.747, the same as the teacher, against 0.777 for the same detector trained on human labels.
-  - **IDD:** 0.635 against 0.671.
-  - **Where it falls short:** mostly recall on groups the teacher labels sparsely (streetlights, pedestrian signals, other vehicles).
-- **Detector version:**
-  - These results were made with YOLO11x; the pipeline now uses YOLO26x.
-  - A full rerun with YOLO26x scores the same: F1 0.748 on Vistas and 0.701 on IDD, against 0.747 and 0.696.
-  - It finds traffic lights on IDD better: precision 32% against 21%, recall 60% against 47%.
-- **The VLM reads the object, not the setting:** telling it a wrong country changes nothing; swapping red and green in the image makes it read 95% of lamps as the swapped colour; a speed-limit sign with another number drawn on it is read as the new number every time; and blurring only the object drops real objects kept from 82–86% to 22–32%. Qwen-Drive-1.0-4B, a driving VLM, is the weaker verifier (it rejects half as many wrong boxes). Details in [docs/results.md](docs/results.md).
-- **All object sizes:** many labelled Vistas objects are a few pixels across, so recall over all sizes is lower: F1 0.556 on Vistas (precision 77.6%, recall 43.3%) and 0.594 on IDD.
+Paired differences, labels of TraffCOCO (the configuration named) minus the method named, with 95% bootstrap intervals (precision and recall in percentage points, from the same draws as F1):
 
-[![F1 of the pipeline and baselines](figures/baselines_f1.png)](https://htmlpreview.github.io/?https://github.com/crowd-dataset/TraffCOCO/blob/main/figures/baselines_f1.html)
+| Set | Resampled by | Labels | Against | Measure | >= 24 px | All sizes |
+|---|---|---|---|---|---|---|
+| Vistas | images | trained detector | trained detector alone | F1 | -0.012 [-0.015, -0.009] | -0.015 [-0.019, -0.012] |
+| Vistas | images | trained detector | trained detector alone | precision | +1.4 [+1.1, +1.8] | +7.6 [+7.1, +8.0] |
+| Vistas | images | trained detector | trained detector alone | recall | -3.5 [-3.8, -3.2] | -5.5 [-5.9, -5.2] |
+| Vistas | images | trained detector | trained detector alone, score >= 0.25 | F1 | -0.016 [-0.019, -0.013] | -0.018 [-0.022, -0.015] |
+| Vistas | images | trained detector | trained detector alone, score >= 0.25 | precision | -0.1 [-0.5, +0.2] | +5.1 [+4.6, +5.6] |
+| Vistas | images | trained detector | trained detector alone, score >= 0.25 | recall | -2.9 [-3.2, -2.6] | -4.7 [-5.0, -4.3] |
+| Vistas | images | trained detector | off-the-shelf-detector labels | F1 | +0.058 [+0.052, +0.065] | +0.062 [+0.057, +0.066] |
+| Vistas | images | trained detector | YOLOE-26x | F1 | +0.198 [+0.190, +0.206] | +0.182 [+0.175, +0.188] |
+| Vistas | images | trained detector | YOLO26x + Mask2Former | F1 | +0.079 [+0.072, +0.085] | +0.063 [+0.058, +0.068] |
+| Vistas | images | trained detector, high precision | trained detector alone, score >= 0.40 | F1 | -0.030 [-0.034, -0.027] | -0.026 [-0.030, -0.022] |
+| Vistas | images | trained detector, high precision | trained detector alone, score >= 0.40 | precision | +0.8 [+0.4, +1.2] | +6.5 [+6.0, +7.0] |
+| Vistas | images | trained detector, high precision | trained detector alone, score >= 0.40 | recall | -5.6 [-6.0, -5.1] | -5.1 [-5.5, -4.7] |
+| Vistas | images | trained detector, high precision | off-the-shelf-detector labels, high precision | F1 | +0.097 [+0.089, +0.104] | +0.125 [+0.119, +0.131] |
+| Vistas | images | trained detector, high precision | off-the-shelf-detector labels, high precision | precision | -0.8 [-1.5, -0.1] | -1.8 [-2.4, -1.2] |
+| Vistas | images | trained detector, high precision | off-the-shelf-detector labels, high precision | recall | +14.5 [+13.7, +15.4] | +13.0 [+12.4, +13.5] |
+| IDD | 102 whole drives | trained detector | trained detector alone | F1 | +0.005 [-0.002, +0.015] | +0.003 [-0.003, +0.011] |
+| IDD | 102 whole drives | trained detector | trained detector alone | precision | +1.9 [+0.9, +2.9] | +1.8 [+0.9, +2.6] |
+| IDD | 102 whole drives | trained detector | trained detector alone | recall | -0.4 [-1.3, +0.8] | -0.3 [-1.0, +0.6] |
+| IDD | 102 whole drives | trained detector | trained detector alone, score >= 0.25 | F1 | +0.006 [-0.002, +0.016] | +0.004 [-0.002, +0.012] |
+| IDD | 102 whole drives | trained detector | trained detector alone, score >= 0.25 | precision | +1.0 [-0.0, +2.1] | +0.8 [-0.1, +1.8] |
+| IDD | 102 whole drives | trained detector | trained detector alone, score >= 0.25 | recall | +0.3 [-0.6, +1.5] | +0.2 [-0.4, +1.1] |
+| IDD | 102 whole drives | trained detector | off-the-shelf-detector labels | F1 | +0.037 [+0.017, +0.056] | +0.027 [+0.010, +0.043] |
+| IDD | 102 whole drives | trained detector | YOLOE-26x | F1 | +0.083 [+0.064, +0.099] | +0.088 [+0.071, +0.103] |
+| IDD | 102 whole drives | trained detector | YOLO26x + Mask2Former | F1 | +0.092 [+0.064, +0.118] | +0.075 [+0.056, +0.093] |
+| IDD | 102 whole drives | trained detector, high precision | trained detector alone, score >= 0.40 | F1 | -0.019 [-0.027, -0.009] | -0.029 [-0.037, -0.020] |
+| IDD | 102 whole drives | trained detector, high precision | trained detector alone, score >= 0.40 | precision | +0.8 [-0.1, +1.8] | +0.9 [-0.0, +2.0] |
+| IDD | 102 whole drives | trained detector, high precision | trained detector alone, score >= 0.40 | recall | -3.1 [-4.0, -2.0] | -3.7 [-4.4, -2.7] |
+| IDD | 102 whole drives | trained detector, high precision | off-the-shelf-detector labels, high precision | F1 | +0.098 [+0.074, +0.120] | +0.064 [+0.046, +0.083] |
+| IDD | 102 whole drives | trained detector, high precision | off-the-shelf-detector labels, high precision | precision | +1.0 [-1.6, +3.3] | +0.2 [-2.1, +2.5] |
+| IDD | 102 whole drives | trained detector, high precision | off-the-shelf-detector labels, high precision | recall | +12.3 [+10.1, +14.5] | +6.8 [+5.1, +8.7] |
 
-[![precision and recall](figures/precision_recall.png)](https://htmlpreview.github.io/?https://github.com/crowd-dataset/TraffCOCO/blob/main/figures/precision_recall.html)
+Vistas, without the 100 left-out frames (1261 images), objects of at least 24 px: F1 of the labels of the trained-detector configuration 0.805, of the trained detector alone 0.817, difference -0.013 [-0.016, -0.010].
+
+IDD, without the 100 left-out frames (400 images), objects of at least 24 px: F1 of the labels of the trained-detector configuration 0.736, of the trained detector alone 0.736, difference +0.000 [-0.006, +0.007].
+
+<!-- boxes against human labels, two configurations: end -->
+
+- **Best of the methods compared on both sets, but not better than its own detector at finding boxes.** Vistas is
+  the trained detector's own domain, so its row there is in domain. No part of the pipeline was trained on IDD; IDD
+  development frames, separate from the test frames, were used to choose between configurations, so IDD is the
+  test of transfer. On Vistas the trained detector alone has the higher F1; on IDD the pipeline's gain over it lies
+  within the interval. The off-the-shelf configuration is behind the trained one on both sets, and ahead of every
+  baseline that saw no Vistas labels.
+- **At equal precision its detector alone finds as many boxes or more.** The pipeline's labels are more precise
+  than its detector with all its boxes, but the detector alone with one raised score threshold, chosen on
+  development images and then scored once on the test sets, reaches the same precision for objects of at least 24 px.
+  At that precision it has higher recall than the pipeline's labels on Vistas and than its high-precision labels on
+  both sets; on IDD it is level with the full labels (the intervals hold zero). Higher precision is therefore not an
+  advantage of the pipeline.
+- **What the pipeline adds is content, not boxes:** a fine class from the 416-class ontology for each box, where the
+  detector has one default class per group, and an instance mask for every box. The fine classes are not better
+  everywhere: on the signal type the detector's default class is right more often. The fine-class and mask
+  comparisons are in [docs/results.md](docs/results.md).
+- **High-precision export:** a stricter gate, refitted on this configuration and aimed at 90% precision for objects
+  of at least 24 px, keeps fewer boxes. It misses that aim on both test sets. Against the off-the-shelf
+  configuration's high-precision export it has about the same precision and much higher recall.
+- **With off-the-shelf detectors** (the earlier configuration; its rows are in the table above, every other number of it in [docs/results.md](docs/results.md), sections marked "off-the-shelf detectors"):
+  - **It beats the detectors it is built on**, on their own training domain (Vistas) and by more out of domain (IDD), in every one of 2,000 paired bootstrap resamples.
+  - **Where the gain comes from:** verification removes many of the detectors' wrong boxes while losing few right ones, and some right boxes come from the VLM path alone; the VLM adds little where the detectors were trained (Vistas) and much where they were not (IDD).
+  - **Without the detectors** (detector-off ablation) the VLM path alone comes close to the detector proposals on IDD, at higher precision, and stays well behind them on Vistas; the two together are best on both sets.
+  - **Student:** a YOLO26m trained on the teacher's labels of 2,000 Vistas training images matches the teacher on Vistas and stays behind the same detector trained on human labels, mostly in recall on groups the teacher labels sparsely (streetlights, pedestrian signals, other vehicles).
+  - **Detector version:** a full rerun with YOLO26x in place of YOLO11x scores the same and finds traffic lights on IDD better.
+  - **The VLM reads the object, not the setting:** a wrong country in the prompt changes nothing, swapped lamp colours and redrawn speed limits are read as drawn, blurring only the object removes most real objects it kept, and a driving VLM (Qwen-Drive-1.0-4B) is the weaker verifier.
+
+[![F1 of both configurations and the baselines](figures/boxes_f1.png)](https://htmlpreview.github.io/?https://github.com/crowd-dataset/TraffCOCO/blob/main/figures/boxes_f1.html)
+
+[![precision and recall of both configurations and the baselines](figures/boxes_operating_points.png)](https://htmlpreview.github.io/?https://github.com/crowd-dataset/TraffCOCO/blob/main/figures/boxes_operating_points.html)
+
+Both figures are drawn by `tools/make_result_figures.py --table-only` from the generated table above.
 
 **Fine labels**, which no baseline detector gives, checked where a dataset labels them:
 
@@ -147,14 +234,15 @@ The same on held-out Vistas images:
 
 ## Project status
 
-*As of 5 December 2026.*
+*As of 31 December 2026.*
 
 | Part | State |
 |---|---|
 | Teacher pipeline, end to end | **Done.** Runs on an NVIDIA DGX Spark (GB10), about 2.5 h per 100 frames with the scene VLM served by vLLM. |
 | Checks against human labels (Vistas, IDD, Bosch, FGVD), six baselines, bootstrap intervals | **Done** (results above). |
 | Specialist steps (signal type, lamp state, two-wheeler type, riders, occupants) | **Done**, each measured against human labels (the three classifiers on data they were not fitted on). |
-| Student experiment: YOLO26m trained on teacher labels vs on human labels, same 2,000 Vistas training images | **Done** (4 December): F1 0.747 vs 0.777 on Vistas, 0.635 vs 0.671 on IDD; the teacher itself 0.747 and 0.696. Details in [docs/results.md](docs/results.md). |
+| Student experiment (off-the-shelf detectors): YOLO26m trained on teacher labels vs on human labels, same 2,000 Vistas training images | **Done** (4 December): F1 0.747 vs 0.777 on Vistas, 0.635 vs 0.671 on IDD; the teacher itself 0.747 and 0.696. Details in [docs/results.md](docs/results.md). |
+| Trained-detector configuration (YOLO26m trained on Vistas labels, MM-Grounding-DINO large) | **Test sets scored once** (31 December; 200 of the test images had been used to compare the grounders). High-precision gate refitted and applied once; its aim of 90% precision was missed on both test sets. Its code defaults and detector weights are not in the repository yet. |
 | People checking the CROWD numbers that an LLM reviewed | **Waiting for reviewers.** A review page is ready; no answers yet. |
 | Labelling CROWD at scale (2–3 M frames) | **Not started**; needs a larger compute allocation. |
 | Release: licence, face and plate blurring, datasheet, benchmark splits | **Not started.** |
@@ -222,6 +310,7 @@ Three things are missing at scale:
    cp default.secret secret
    ```
    `secret` holds the file-server credentials used to download CROWD videos (leave them empty for public access).
+   The defaults are the trained-detector configuration, the one that labels the dataset. It needs two model files that are not in git, at the paths `default.config` names: the trained YOLO26m weights (`annotation_pipeline/models/detector/yolo26m_vistas_human_labels.pt`; not published yet) and the MM-Grounding-DINO large folder (`annotation_pipeline/models/grounding/mm_grounding_dino_large_all`, revision 0445d0a0ae5f). The run checks both, with their SHA-256, at its start and stops with a message if one is missing or different. To run the off-the-shelf configuration instead (detectors trained by others, LocateAnything-3B), use `cp annotation_pipeline/configs/off_the_shelf.config config`.
 4. **Choose the input frames.** The pipeline labels the images in `random_frames/`.
    - *CROWD frames:* with `"download_random_frames": true` (the default) and `random_frames/` empty, it downloads CROWD videos and cuts frames, filtered by the place, time-of-day and vehicle settings in `config` (see [Configuration](#configuration)).
    - *Your own images:* put `.jpg` or `.png` files in `random_frames/`; existing images are never overwritten or re-downloaded.
@@ -261,11 +350,11 @@ To score your own run against human labels, or to rerun the baselines, follow [e
 | Stage | Model | What it does |
 |---|---|---|
 | Frame sampling | – | Downloads CROWD videos and takes frames every `interval_seconds` (20), filtered by place, time of day, vehicle and video ID. |
-| Scene understanding | Gemma 3 12B (default), Gemma 4, Qwen3-VL-8B or SmolVLM2 | Lists every traffic-relevant object with a description, light state and, for signs, the exact text in its original script, its language and English meaning. The prompt is chosen in the config. An answer that repeats itself or is cut off by the token limit loses its repeats and gets one short follow-up question for the vehicles and road users in the frame; the follow-ups of a batch are asked in one call. With `scene_understanding_backend: "vllm"` the frames go to a [vLLM](https://github.com/vllm-project/vllm) server running Qwen3-VL-8B, all at once, each as its own request; this is several times faster than the 4-bit Hugging Face backend. `scene_compact.txt` asks for one compact JSON object per line (35-38% fewer answer tokens), and an answer with one broken object keeps all its other lines. |
+| Scene understanding | Qwen3-VL-8B served by vLLM (default), Gemma 3 12B, Gemma 4 or SmolVLM2 | Lists every traffic-relevant object with a description, light state and, for signs, the exact text in its original script, its language and English meaning. The prompt is chosen in the config. An answer that repeats itself or is cut off by the token limit loses its repeats and gets one short follow-up question for the vehicles and road users in the frame; the follow-ups of a batch are asked in one call. With `scene_understanding_backend: "vllm"` the frames go to a [vLLM](https://github.com/vllm-project/vllm) server running Qwen3-VL-8B, all at once, each as its own request; this is several times faster than the 4-bit Hugging Face backend. `scene_compact.txt` asks for one compact JSON object per line (35-38% fewer answer tokens), and an answer with one broken object keeps all its other lines. |
 | Ontology reasoning | `BAAI/bge-base-en-v1.5` + FAISS | Maps each object to one of the fine ontology classes (416 in `annotation_pipeline/models/ontology/traffic_ontology_v2.json`, 369 in v3) and the prompt used for grounding. A sign whose words the chosen class cannot represent becomes `guide_information_sign`, and the replaced class is kept for review. |
-| Grounding | `nvidia/LocateAnything-3B` | Finds boxes for each class prompt. Names with leaked coordinate tokens (`traffic<799>`) are dropped, and fused names (`carUV` from "car" and "SUV") are matched back to the prompt name they start with. |
+| Grounding | MM-Grounding-DINO large (pinned revision 0445d0a0ae5f; box threshold 0.4, text threshold 0.25); `nvidia/LocateAnything-3B` in the off-the-shelf configuration | Finds boxes for each class prompt. For LocateAnything: Names with leaked coordinate tokens (`traffic<799>`) are dropped, and fused names (`carUV` from "car" and "SUV") are matched back to the prompt name they start with. |
 | Annotation | – | Links boxes to scene objects and removes slivers (under 6 px or 64 px²), implausible sizes and duplicates of the same object, keeping distant small objects such as traffic lights. Lane lines and hatched areas are taken from the surface masks instead of boxes; compact painted symbols (arrows, crossings, stop lines) stay objects. |
-| Detector proposals | YOLO26x (COCO; YOLO11x until 2026-12-02) and `facebook/mask2former-swin-large-mapillary-vistas-panoptic` | Boxes from two street-scene detectors: YOLO26x for cars, people, vehicle traffic lights and motorcycles; the Vistas panoptic model (run at up to 1920 px, not its 384 px default) for traffic signs, trucks, buses, billboards, riders, crosswalks and manholes. Each grounding box of these groups that a detector box matches (IoU 0.5) keeps its finer label and takes the detector's box; detector boxes no grounding box matched are added with a general class, and grounding boxes of these groups that no detector confirms are dropped. Person boxes lying inside a billboard (printed people) are dropped, and so are traffic-sign, shop-sign and billboard boxes that sit in a frame corner (top or bottom 20%, reaching the outer 5% at the side, at least 3% of the frame tall), where videos carry channel logos, watermarks and titles. Proposals are cached in `outputs/detector_proposals/`; `detector_proposals.enabled` in the config turns the stage off. With `detector_proposals.extra_groups` (off by default until tested in a full run) the detectors also propose bicycles, animals and other vehicles (rickshaws, carts); these groups are add-only (a grounding box no detector confirms is kept), and verification offers an added box its group's fine classes (auto-rickshaw, cycle rickshaw, cart, ...; cow, sheep, elephant, ...). |
+| Detector proposals | A YOLO26m trained on the Mapillary Vistas training labels (1,280 px; trained-detector configuration; where its weights are released is still open); in the off-the-shelf configuration YOLO11x (COCO; its rerun used YOLO26x) and `facebook/mask2former-swin-large-mapillary-vistas-panoptic` | The trained YOLO26m proposes its 24 groups, each at a threshold chosen on development images. In the off-the-shelf configuration, boxes from two street-scene detectors: YOLO26x for cars, people, vehicle traffic lights and motorcycles; the Vistas panoptic model (run at up to 1920 px, not its 384 px default) for traffic signs, trucks, buses, billboards, riders, crosswalks and manholes. Each grounding box of these groups that a detector box matches (IoU 0.5) keeps its finer label and takes the detector's box; detector boxes no grounding box matched are added with a general class, and grounding boxes of these groups that no detector confirms are dropped. Person boxes lying inside a billboard (printed people) are dropped, and so are traffic-sign, shop-sign and billboard boxes that sit in a frame corner (top or bottom 20%, reaching the outer 5% at the side, at least 3% of the frame tall), where videos carry channel logos, watermarks and titles. Proposals are cached in `outputs/detector_proposals/`; `detector_proposals.enabled` in the config turns the stage off. With `detector_proposals.extra_groups` (off by default until tested in a full run) the detectors also propose bicycles, animals and other vehicles (rickshaws, carts); these groups are add-only (a grounding box no detector confirms is kept), and verification offers an added box its group's fine classes (auto-rickshaw, cycle rickshaw, cart, ...; cow, sheep, elephant, ...). |
 | Conflict check (verification) | Scene VLM | When two labels claim one box (merged duplicates, or a box of another class nested in it), the VLM sees a crop with the box drawn in red and picks the label; the box is kept, relabelled or dropped as a duplicate. Every other vehicle and road-user box is asked its class among the common ones (car, SUV, van, pickup, truck, bus, motorcycle, bicycle, pedestrian; for people also cyclist and motorcyclist), "two or more separate objects" and "not a vehicle or person"; boxes of a description that was grounded to more than one box also get every vehicle and road-user label in the frame. Every cyclist or motorcyclist box is also asked its rider type, and a rider then takes the class of the motorcycle or bicycle under it; a pedestrian box standing on a detected bicycle or motorcycle (at least 15% of the person on the vehicle, 20% of the vehicle under the person, the vehicle's top more than a fifth of the way down the person box) becomes its rider. An answer that would change a box is asked again with the options reversed and used only if both agree (small VLMs favour options by position); vehicle and person boxes are always asked in both orders, a rare subtype such as "kei car" picked in one order only gives way to the common class picked in the other, and they are dropped only when both orders reject them. A relabel is also skipped when the chosen label belongs to a neighbour lying inside the box. Sign, road-marking, roadside and temporary-object boxes are verified one by one against their own label, the classes the ontology lists as confusable with it, "several objects" and "none of these"; sign boxes are also offered shop sign, billboard, the general traffic-sign class (`unreadable_traffic_sign`, named as any other or unreadable sign) and "not a sign" (dropped), on a crop at least 200 frame pixels across; streetlight boxes are also offered "a pole without a lamp" (dropped). Every vehicle traffic-light box is asked which lamp is lit (red, yellow, green, or none visible, which gives the stateless traffic-light class), since the scene model's state was shared by every box of a described light. About 1.2 s per question. A detector box keeps its detector group (the VLM may only pick a finer class of the same group, such as taxi for a car or a light's state), and it is not dropped on a "not seen" answer when the detector was at least 0.7 sure. |
 | Signal type | ResNet-18 trained on Mapillary Vistas training signal heads | Decides who each signal head is for: vehicles, pedestrians or cyclists. The VLM cannot tell at this size (median 26 px) and called most pedestrian heads vehicle lights. When the classifier is sure of another type (p >= 0.7; 0.9 for bicycle) the box moves to it and keeps the lamp the VLM read (`traffic_light_red` on a pedestrian head becomes `traffic_light_pedestrian_red`). Trained with `tools/train_signal_type.py`; the checkpoint `annotation_pipeline/models/signal_type/signal_type.pt` is not in git, and without it the step is skipped. |
 | Lamp state | ResNet-18 trained on the Bosch Small Traffic Lights training split | Reads which lamp of an upright vehicle light is lit (red, yellow, green or off). The VLM called most red lamps yellow, since lit red lamps on dashcam video are often blown out to orange or white. When the classifier is at least as sure as its threshold (p >= 0.88, fitted on a held-out Bosch sequence) of another state, the box takes it (`traffic_light_yellow` -> `traffic_light_red`). Horizontal heads keep the VLM's state, since their lamp order differs between countries. Trained with `tools/train_light_state.py`; the checkpoint `annotation_pipeline/models/light_state/light_state.pt` is not in git, and without it the step is skipped. |
@@ -275,7 +364,7 @@ To score your own run against human labels, or to rerun the baselines, follow [e
 | Surface segmentation | `facebook/mask2former-swin-large-mapillary-vistas-semantic` | Per-pixel labels for 26 road and roadside classes: road, sidewalk, curb, bike lane, crossings, lane markings, terrain, vegetation, barriers, bridges and more. Also checks boxes: line markings come from these masks, and a guardrail or barrier whose SAM mask lies mostly on road, sidewalk or curb is dropped. Road, sidewalk and curb boxes are dropped (these areas come from the masks), and roadside boxes need support in the masks: a bollard box is dropped when half of it is Wall or Fence or 90% is Road, a guardrail box when under 10% is Guard Rail, Barrier or Fence, a median box when under 8% is Barrier or Curb; a flexible-post box reaching the top 30% of the frame or wider than 15% of it is a pole, not a post. |
 | Road perception (optional) | YOLOPv2 | Drivable area and lane lines. |
 | Export | – | COCO instances, COCO-Stuff surfaces and YOLO labels from one source of truth, split by video. |
-| High-precision export | `tools/quality_gate.py` | A second copy (`instances_precise.json`) keeps only boxes that pass a confidence cut-off for their group and source (a detector box grounding also found, a detector box alone, or a grounding box alone), fitted on 200 Vistas images for 92% precision, then a small gradient-boosted veto. |
+| High-precision export | `tools/quality_gate.py` | A second copy (`instances_precise.json`) keeps only boxes that pass a confidence cut-off for their group and source (a detector box grounding also found, a detector box alone, or a grounding box alone), fitted on 200 Vistas images, then a small gradient-boosted veto. The table, veto model and target come from the `quality_gate` section of the configuration: by default the gate refitted on the trained-detector configuration (`tools/*_trained_detector.json`, target 0.92), in `off_the_shelf.config` the earlier one. |
 | Student | YOLO26 | Training and inference in `training/`. |
 
 #### Output format
@@ -349,6 +438,7 @@ The pipeline still reasons with the fine classes, and the export writes both lab
   }
   ```
   `mapping.csv` lists every CROWD locality with its videos, time of day and vehicle type; it comes from [crowd-dataset/crowd](https://github.com/crowd-dataset/crowd).
+- **Pinned models and the gate:** `detector_proposals.detectors` (`trained` by default), `trained_weights` with `trained_weights_sha256`, `trained_image_size` and `trained_classes` (group -> class and score threshold); `grounding_backend` (`grounding_dino` by default) with `grounding_dino.model_id`, `revision`, `model_sha256`, `box_threshold` and `text_threshold`; `verification_skip_detector_added`; `read_sign_text` (off); `quality_gate` (table, veto model and target of the high-precision export).
 - **Limits and output:** `confidence_threshold`, `max_objects_per_image`, `locate_anything_batch_size`, `gemma_batch_size`, `save_raw_outputs`, `save_visualizations`, `save_intermediate_cache`, `benchmark`, `logger_level`.
 
 #### Repository layout
@@ -373,8 +463,11 @@ docs/results.md                 every measured result, newest first, with histor
 figures/                        README figures (PNG + interactive HTML) and figures/results.json
 tools/
   quality_gate.py               high-precision export (fit: fit_quality_gate.py)
+  quality_gate_*vistas.json     gate of the off-the-shelf configuration (the default)
+  quality_gate_*_trained_detector.json
+                                gate refitted on the trained-detector configuration (target 0.92)
   apply_post_steps.py           brings an older export up to date (signal type, lamp state, two-wheeler, riders, occupants)
-  baseline_detectors.py         zero-shot Grounding DINO, OWLv2 and YOLO-World baselines
+  baseline_detectors.py         zero-shot open-vocabulary baselines (eight models)
   supervised_baselines.py       YOLO11x / YOLO26x, Mask2Former and their union as baselines
   train_signal_type.py          trains the signal-type classifier
   train_light_state.py          trains the lamp-state classifier
@@ -382,7 +475,8 @@ tools/
   crop_training.py              training loop shared by the crop classifiers
   make_ontology_v3.py           builds the v3 ontology; to_ontology_v3.py converts an export
   make_readme_examples.py       builds figures/examples.{png,html} from a run
-  make_result_figures.py        builds the result figures from figures/results.json
+  make_result_figures.py        builds the result figures from figures/results.json and the generated box table
+  make_summary_figures.py       draws the summary figures (source map, operating points, groups) as vector files
 mapping.csv                     CROWD localities and videos
 ```
 

@@ -38,6 +38,8 @@ from annotation_pipeline.models.ontology.candidate_ranker import (
 )
 
 from annotation_pipeline.models.ontology.ontology_models import (
+    CandidateMatch,
+    OntologyEntry,
     RetrievalQuery,
     OntologySearchResult,
 )
@@ -64,15 +66,25 @@ class OntologyReasoner:
             "Initializing ontology reasoner."
         )
 
+        # "string": map by the word overlap of names only (no embedding model, no attribute reranking).
+        self.matching = getattr(getattr(config, "pipeline", None), "ontology_matching", "embedding")
+        if self.matching not in ("embedding", "string"):
+            raise ValueError(f"ontology_matching: '{self.matching}' is neither 'embedding' nor 'string'.")
+
         self.index = OntologyIndex(
             config,
         )
 
-        self.index.initialize()
+        if self.matching == "string":
+            self.index._load_ontology()
+            self.ranker = None
+            logger.info("Ontology matching by class names only (string matching).")
+        else:
+            self.index.initialize()
 
-        self.ranker = CandidateRanker(
-            config,
-        )
+            self.ranker = CandidateRanker(
+                config,
+            )
 
         logger.info(
             "Ontology reasoner initialized."
@@ -100,9 +112,12 @@ class OntologyReasoner:
             query.observed_object,
         )
 
-        candidates = self.index.search(
-            query,
-        )
+        if self.matching == "string":
+            candidates = self.string_candidates(query.observed_object, self.index.entries)
+        else:
+            candidates = self.index.search(
+                query,
+            )
 
         if not candidates:
 
@@ -116,7 +131,7 @@ class OntologyReasoner:
                 retrieval_query=query,
             )
 
-        ranked_candidates = self.ranker.rank_candidates(
+        ranked_candidates = candidates if self.ranker is None else self.ranker.rank_candidates(
             query=query,
             candidates=candidates,
         )
@@ -177,6 +192,47 @@ class OntologyReasoner:
         )
 
         return result
+
+    # ------------------------------------------------------------------
+    # String matching (ablation of the embedding retrieval and reranking)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def name_words(value: str | None) -> set[str]:
+        """Lower-case words of a name; "_" and "-" split words and a plural ending is dropped."""
+
+        def singular(word: str) -> str:
+            if word.endswith(("ses", "xes", "ches", "shes")) and len(word) > 4:
+                return word[:-2]
+            if word.endswith("s") and not word.endswith(("ss", "us")) and len(word) > 3:
+                return word[:-1]
+            return word
+
+        return {singular(w) for w in (value or "").lower().replace("_", " ").replace("-", " ").split()}
+
+    @classmethod
+    def string_candidates(
+        cls,
+        observed_object: str | None,
+        entries: list[OntologyEntry],
+    ) -> list[CandidateMatch]:
+        """Classes whose name shares words with the observed name, best first.
+
+        The score is the word overlap (shared words over all words of both names); an exact name scores 1. Ties
+        keep the ontology's order. Names that share no word give no candidate.
+        """
+
+        observed = cls.name_words(observed_object)
+        scored = []
+        for order, entry in enumerate(entries):
+            words = cls.name_words(entry.class_name)
+            union = observed | words
+            score = len(observed & words) / len(union) if union else 0.0
+            if score > 0:
+                scored.append((-score, order, entry, score))
+        scored.sort(key=lambda item: (item[0], item[1]))
+        return [CandidateMatch(entry=entry, embedding_score=0.0, attribute_score=0.0, final_score=score)
+                for _, _, entry, score in scored]
 
     # ------------------------------------------------------------------
     # Utilities
@@ -305,7 +361,10 @@ class OntologyReasoner:
             "Reloading ontology index."
         )
 
-        self.index.initialize()
+        if self.matching == "string":
+            self.index._load_ontology()
+        else:
+            self.index.initialize()
 
         logger.info(
             "Ontology index reloaded."

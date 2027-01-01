@@ -2,7 +2,10 @@
 
 usage: score_groups.py gt.json pred.json [MIN_SIDE=0] [only_groups_comma]
 Ignore regions (vehicle groups, sign backs, ...) excuse a box at least half inside them (COCO crowd rule);
-IOU_IGNORE=1 uses the older IoU >= 0.5 test. PER_FRAME=out.json also writes
+IOU_IGNORE=1 uses the older IoU >= 0.5 test. IOU_THR=0.75 asks a stricter overlap for a match (default 0.5;
+the streetlight rule is unchanged). By default a streetlight matches when the prediction covers 80% of the
+ground-truth box (Vistas boxes the lamp head only); STREETLIGHT_IOU=1 turns that rule off, so streetlights
+are matched by IoU like every other group (gold labels box the whole streetlight). PER_FRAME=out.json also writes
 {frame: [TP, FP, FN]} (for bootstrap intervals, evaluation/bootstrap_ci.py).
 ``match_frame`` gives the verdict of every box of one frame (evaluation/compare_figure.py).
 """
@@ -13,6 +16,8 @@ import sys
 from collections import Counter
 
 IOU_IGNORE = os.environ.get("IOU_IGNORE") == "1"
+IOU_THR = float(os.environ.get("IOU_THR", "0.5"))
+STREETLIGHT_IOU = os.environ.get("STREETLIGHT_IOU") == "1"
 
 
 def iou(a, b):
@@ -34,19 +39,22 @@ def cover(p, g):
 
 
 def m(p, g):
-    if g["group"] == "streetlight":
+    if g["group"] == "streetlight" and not STREETLIGHT_IOU:
         b = g["bbox"]
         return 1.0 if cover(p, b) >= 0.8 and (p[2] - p[0]) <= 12 * (b[2] - b[0]) + 20 else 0
     return iou(p, g["bbox"])
 
 
-def match_frame(gt_boxes, preds, ms=0.0, only=None):
+def match_frame(gt_boxes, preds, ms=0.0, only=None, iou_thr=None, pairs=None):
     """Verdicts for one frame: (one per prediction, one per real ground-truth box).
 
     A prediction is "tp", "fp" or None (not counted: another group, too small,
     in an ignore region, or matched to a too-small object); a ground-truth box
-    is "tp", "fn" or None (too small or another group).
+    is "tp", "fn" or None (too small or another group). ``iou_thr`` is the
+    overlap a match needs (default IOU_THR, 0.5). If ``pairs`` is a list,
+    (prediction index, ground-truth index) of every "tp" is appended to it.
     """
+    thr = IOU_THR if iou_thr is None else iou_thr
 
     def small(b):
         return min(b[2] - b[0], b[3] - b[1]) < ms
@@ -67,10 +75,12 @@ def match_frame(gt_boxes, preds, ms=0.0, only=None):
             v = m(p["bbox"], g)
             if v > best:
                 best, bi = v, j
-        if best >= 0.5:
+        if best >= thr:
             used.add(bi)
             # a match to an out-of-range object is ignored (COCO area range)
             pred_verdicts.append(None if small(real[bi]["bbox"]) else "tp")
+            if pairs is not None and pred_verdicts[-1]:
+                pairs.append((len(pred_verdicts) - 1, bi))
         elif small(p["bbox"]):
             pred_verdicts.append(None)
         elif any((iou(p["bbox"], g["bbox"]) if IOU_IGNORE else ioa(p["bbox"], g["bbox"])) >= 0.5 for g in ign):
@@ -113,7 +123,8 @@ def main():
 
     t, fp, fn = sum(TP.values()), sum(FP.values()), sum(FN.values())
     p, r, f1 = f(t, fp, fn)
-    print(f"{len(pr)} imgs min_side {ms}: P {p:.1%} R {r:.1%} F1 {f1:.3f}  (TP {t} FP {fp} FN {fn})")
+    iou_note = (f" iou {IOU_THR:g}" if IOU_THR != 0.5 else "") + (" streetlight-iou" if STREETLIGHT_IOU else "")
+    print(f"{len(pr)} imgs min_side {ms}{iou_note}: P {p:.1%} R {r:.1%} F1 {f1:.3f}  (TP {t} FP {fp} FN {fn})")
     print(
         "  "
         + "  ".join(

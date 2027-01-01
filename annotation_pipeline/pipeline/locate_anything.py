@@ -94,7 +94,10 @@ class LocateAnythingEngine:
 
         self.prompt_builder = PromptBuilder()
 
-        self.model = LocateAnything(
+        # Another grounder when models.grounding_backend names one (other_grounders.py); same interface.
+        from annotation_pipeline.models.grounding.other_grounders import build_grounder
+
+        self.model = build_grounder(config) or LocateAnything(
             config=config,
         )
 

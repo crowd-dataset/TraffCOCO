@@ -1,0 +1,312 @@
+{
+ "_status": "FROZEN, 2026-12-31: teacher version 1 = the trained-detector configuration, the repository's default.config (earlier text of this field: DRAFT, 2026-12-05, recording the off-the-shelf teacher of i_00 of ~/traffcoco-yolo26run-2026-12-04 on the Spark; that teacher is kept as annotation_pipeline/configs/off_the_shelf.config and under off_the_shelf below). The trained detector's weights are not published yet (Vistas licence question open): until then a run with the defaults stops at its start without them.",
+ "teacher_version": 1,
+ "code": {
+  "template_run_folder": "i_00 of ~/traffcoco-yolo26run-2026-12-04",
+  "note": "teacher-run code of late November (from ~/traffcoco-student-2026-11-29/t_15) with one file from main for YOLO26; not a git commit. The repository's main is a3b46b4, plus branch phase0-evaluation-and-data-tools",
+  "config_sha256": "cd6c6cb29e0d229c784a46c8309308d87a483d85aa6891fbdd53ac19d0bee1b9"
+ },
+ "huggingface_models": {
+  "scene_vlm": {
+   "id": "Qwen/Qwen3-VL-8B-Instruct",
+   "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+   "served_by": "vLLM 0.34.0 (~/vllm-venv, torch 2.14.0+cu130)",
+   "serve_command": "vllm serve Qwen/Qwen3-VL-8B-Instruct --port 8011 --max-model-len 16384 --limit-mm-per-prompt '{\"image\":1}' --gpu-memory-utilization 0.3"
+  },
+  "grounder": {
+   "id": "nvidia/LocateAnything-3B",
+   "revision": "c32291ca5e996f5a7a485845b4f57a233936bba0",
+   "licence_note": "research and evaluation only; a grounder with a permissive licence is being tested as a replacement"
+  },
+  "ontology_embeddings": {
+   "id": "BAAI/bge-base-en-v1.5",
+   "revision": "a5beb1e3e68b9ab74eb54cfd186867f64f240e1a"
+  },
+  "semantic_surfaces": {
+   "id": "facebook/mask2former-swin-large-mapillary-vistas-semantic",
+   "revision": "4772b6bf101d91f2534c106dc524d906aeb3c68a"
+  },
+  "panoptic_proposals": {
+   "id": "facebook/mask2former-swin-large-mapillary-vistas-panoptic",
+   "revision": "b9a3e9eb06a6477a741c98cf91cfca11e620e59d"
+  }
+ },
+ "weight_files": {
+  "yolo26x.pt": {
+   "sha256": "9fdd44a31c504547ffb81d2c6d9e6dac3493c8eaa8b0398d3f43bae6c7003e92",
+   "bytes": 118667365,
+   "spark_path": "~/traffcoco-yolo26-2026-12-02/yolo26x.pt"
+  },
+  "sam2.1_hiera_large.pt": {
+   "sha256": "2647878d5dfa5098f2f8649825738a9345572bae2d4350a2468587ece47dd318",
+   "bytes": 898083611,
+   "spark_path": "~/traffcoco-vistas-full-2026-11-25/assets/sam2.1_hiera_large.pt",
+   "code": "sam2_repo commit 2b90b9f5ceec907a1c18123530e92e794ad901a4"
+  },
+  "signal_type.pt": {
+   "sha256": "fccf04a7a775096e35cb615f566f99af56f2085a3d9660c9c3fe70b06b4846c2",
+   "bytes": 44788171,
+   "spark_path": "annotation_pipeline/models/signal_type/ of i_00"
+  },
+  "light_state.pt": {
+   "sha256": "356e5ee1497fd3b154640879715edb5d1e1f0d423de873d812e4827385421373",
+   "bytes": 44790283,
+   "spark_path": "annotation_pipeline/models/light_state/ of i_00"
+  },
+  "two_wheeler.pt": {
+   "sha256": "d1d648e39988d4fc45f72219151737b0a3b99c30acb8925942588cbebc919793",
+   "bytes": 44786123,
+   "spark_path": "~/traffcoco-twowheeler-2026-12-02/two_wheeler.pt",
+   "note": "used by main, not by the i_00 code"
+  },
+  "yolo11x.pt": {
+   "sha256": "7bc158aa95c0ebfdd87f70f01653c1131b93e92522dbe15c228bcd742e773a24",
+   "bytes": 114636239,
+   "spark_path": "~/projects/crowd/yolo11x.pt",
+   "note": "the detector of the runs behind the first reported numbers (0.747 and 0.696); replaced by yolo26x.pt on 2026-12-04"
+  }
+ },
+ "environment": {
+  "pipeline_venv": "~/traffcoco-test-2026-11-17/.venv",
+  "torch": "2.12.1+cu130",
+  "transformers": "4.57.1",
+  "ultralytics": "8.4.144",
+  "lock_file": "uv.lock of i_00, sha256 cdb1ec0cb948ac95a2adb211a070794123999e96ed5e5a74922d07685323aa08 (to be copied here when frozen)",
+  "machine": "NVIDIA DGX Spark, GB10, aarch64"
+ },
+ "still_to_do_when_frozen": [
+  "done 2026-12-31: teacher_version and code hash (frozen.code); config and lock recorded (frozen.configuration, frozen.environment)",
+  "second copies of every weight file and model snapshot: Spike and Spark hold copies; backups are not decided yet",
+  "a run folder made only from this file reproduces a reference chunk: the freeze check (frozen.freeze_check)",
+  "publish the trained detector's weights once the Vistas licence question is answered"
+ ],
+ "frozen": {
+  "date": "2026-12-31",
+  "configuration": {
+   "file": "default.config",
+   "sha256": "981ad2811fc342bd123e5bf65d2c3a3c903fa217445593d5fe4511cc43d1456c",
+   "summary": "detector proposals from the YOLO26m trained on the Vistas training labels (1,280 px, per-group thresholds of the choice half), protection off; grounder MM-Grounding-DINO large (box 0.4, text 0.25), grounding batch 7; scene VLM Qwen3-VL-8B by vLLM with scene_compact.txt; verification skips detector-added boxes; sign-text stage off; SAM 2.1 Hiera Large; high-precision gate = the *_trained_detector files at target 0.92",
+   "test": "annotation_pipeline/tests/test_default_configuration.py: default.config resolves to the configuration of the development runs of 2026-12-31 on Vistas and IDD (stored as annotation_pipeline/tests/data/trained_detector_dev_run_config.json, from a run config with sha256 a8c049e5...), off_the_shelf.config to the run i_00 (sha256 cd6c6cb2...)"
+  },
+  "off_the_shelf_configuration": {
+   "file": "annotation_pipeline/configs/off_the_shelf.config",
+   "sha256": "bae9b3e0b26ff0857b912419cb0a03a667065c7d6277ac72edf7248c3970aae6"
+  },
+  "code": {
+   "state": "working tree of branch phase0-evaluation-and-data-tools on 2026-12-31, nothing committed since 891a497; frozen as an archive",
+   "files": "257 files (git-tracked and untracked, without plan/, paper/, docs/, figures/, *.md, agent files); per-file sha256 in teacher/teacher_v1_code_files.sha256",
+   "code_hash": "sha256 of teacher/teacher_v1_code_files.sha256: 2df854756c3c6badd849f0871c559c9327b3f63a935dfc14eaf1a77c119941ca (this record itself is left out of the list)",
+   "archive": {
+    "name": "code_frozen_2026-12-31.tgz",
+    "sha256": "5744e781448c785f91610f4be74f8ab80b7bcee5460b0bf4f9aa31758f39ed5b",
+    "copies": [
+     "laptop: the project's private notes folder",
+     "Spike: the freeze-check folder of 2026-12-31"
+    ]
+   }
+  },
+  "ontology": {
+   "annotation_pipeline/models/ontology/traffic_ontology_v2.json": "0380b96e4ad3d458a390e06abbeea27dd1eaf240dbcf648df7bf0dc90bf09ecc",
+   "annotation_pipeline/models/ontology/traffic_ontology_v3.json": "d663243d1f587a5d7a53838cd12f51f4616a04738dc26009e9d3fddd3b47a9fe"
+  },
+  "gate": {
+   "tools/quality_gate_vistas_trained_detector.json": "3535bfc5908e72990f26190e97cc81d74dcdb674c7286ce79d7b4f6c9e249ca6",
+   "tools/quality_gate_veto_vistas_trained_detector.json": "602f0c77daee7866304b88f3488214273d84005bd30e38135d57f34bfbfb2634",
+   "target": 0.92,
+   "off_the_shelf": {
+    "tools/quality_gate_vistas.json": "5155522437703cc9bd71939e75fa76691a3f10863a951a0d92ff1e4cb740d377",
+    "tools/quality_gate_veto_vistas.json": "72991e84f761230619d4aef89e1d5a5a6f8d7f9e1f4b459d3bef0abb0d6eda04"
+   }
+  },
+  "models": {
+   "scene_vlm": {
+    "id": "Qwen/Qwen3-VL-8B-Instruct",
+    "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+    "served_by": "vLLM 0.32.0 (torch 2.13.0+cu130) on Spike (FLASH_ATTN attention, no FlashInfer sampler, as the Spark ran its vLLM 0.34.0)",
+    "serve": "tools/rerun/run.sh: vllm serve Qwen/Qwen3-VL-8B-Instruct --port 8011 (its other options are in run.sh)",
+    "files_on_spike": {
+     "1081bacf1af7c7c6": {
+      "bytes": 5499,
+      "sha256": "5c72a170d2a4a1a3bc5adad2e689ae28138a9700e5b8c96c0266331e86c0acce"
+     },
+     "0e2df614c5fe1ad2": {
+      "bytes": 1474,
+      "sha256": "5cd452860dc1e9c29dd71cc3cef7f39b338b7a40793f7a260655c2d3568f3661"
+     },
+     "e116347d7ef42621": {
+      "bytes": 269,
+      "sha256": "8469742d1fce0de951c8909b26a2c0c0d8490837ce476efb114da9e0cefc4d44"
+     },
+     "20024bfe7c83998e": {
+      "bytes": 1671839,
+      "sha256": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"
+     },
+     "d5d0aef0eb170fc7": {
+      "bytes": 4902275944,
+      "sha256": "d5d0aef0eb170fc7453a296c43c0849a56f510555d3588e4fd662bb35490aefa"
+     },
+     "8be88fb5501e4d57": {
+      "bytes": 4915962496,
+      "sha256": "8be88fb5501e4d5719a6d4cc212e6a13480330e74f3e8c77daa1a68f199106b5"
+     },
+     "83de00eafe6e0d57": {
+      "bytes": 4999831048,
+      "sha256": "83de00eafe6e0d57ccd009dbcf71c9974d74df2f016c27afb7e95aafd16b2192"
+     },
+     "0a88b98e9f962709": {
+      "bytes": 2716270024,
+      "sha256": "0a88b98e9f96270973f567e6a2c103ede6ccdf915ca3075e21c755604d0377a5"
+     },
+     "5857ec62530eb589": {
+      "bytes": 67759,
+      "sha256": "520b2e05079402e9468a8701d03d1154d14b2599593afb6effa7fb60c1bff070"
+     },
+     "2ea84a437d448ff7": {
+      "bytes": 390,
+      "sha256": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516"
+     },
+     "c6cc1014128b19d1": {
+      "bytes": 7032403,
+      "sha256": "a5d85b6dcc535e6b93115a9ef287e6132fdbf30270da6218194ba742261173c7"
+     },
+     "d3d3763207692c78": {
+      "bytes": 10868,
+      "sha256": "c2da771801886ad9ae98181793ffd3dfb7f1af30f6f7c6a4e15d7dbba52e2399"
+     },
+     "3ba673a5ad7d4d13": {
+      "bytes": 385,
+      "sha256": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13"
+     },
+     "4783fe10ac3adce1": {
+      "bytes": 2776833,
+      "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+     }
+    },
+    "where": "Spike: the Hugging Face cache, models--Qwen--Qwen3-VL-8B-Instruct; Spark: ~/.cache/huggingface/hub"
+   },
+   "trained_detector": {
+    "name": "YOLO26m trained on the Mapillary Vistas training labels (human labels)",
+    "path_in_config": "annotation_pipeline/models/detector/yolo26m_vistas_human_labels.pt",
+    "bytes": 44256153,
+    "sha256": "4d15a7d2d2dbeb49041beb1f7e5dada80fc8baec44b5c4100e0e5367c82d2834",
+    "where": "Spike: traffcoco-d6-detector-2026-12-30/runs/yolo26m_vistas_train_human/weights/best.pt",
+    "published": "no (Vistas licence question open)"
+   },
+   "grounder": {
+    "id": "openmmlab-community/mm_grounding_dino_large_all",
+    "revision": "0445d0a0ae5f (the 12 characters recorded at the copy; the full revision was not recorded)",
+    "path_in_config": "annotation_pipeline/models/grounding/mm_grounding_dino_large_all",
+    "files": {
+     "README.md": {
+      "bytes": 7338,
+      "sha256": "8b19c53109541ff0711d9404bf9b1cc295e843a6e4073ae2257cdcaba6743a7f"
+     },
+     "config.json": {
+      "bytes": 2727,
+      "sha256": "7669f371f9ae2d642881ecd7b1769095384439c8a9e01b5f958eaed298919cb2"
+     },
+     "model.safetensors": {
+      "bytes": 1376363740,
+      "sha256": "1802856b98c66cdf6c4b1e9841320f7b76b039c9cb54e88061de1c2517b53822"
+     },
+     "preprocessor_config.json": {
+      "bytes": 511,
+      "sha256": "c17fd68afb1f124bfb87a494d409925eec4201b3487c8a694dde64d9ce7109a3"
+     },
+     "special_tokens_map.json": {
+      "bytes": 125,
+      "sha256": "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3"
+     },
+     "tokenizer_config.json": {
+      "bytes": 1319,
+      "sha256": "03070b03f452696da3d89489fa8a4e53730ab74ed2ae466d53923ab5376ce7b5"
+     },
+     "vocab.txt": {
+      "bytes": 231508,
+      "sha256": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3"
+     }
+    },
+    "where": "Spike: traffcoco-models-2026-12-27/openmmlab-community_mm_grounding_dino_large_all@0445d0a0ae5f (manifest.tsv there)"
+   },
+   "ontology_embeddings": {
+    "id": "BAAI/bge-base-en-v1.5",
+    "revision": "a5beb1e3e68b9ab74eb54cfd186867f64f240e1a",
+    "files_on_spike": {
+     "da5bfd57e34ca455": {
+      "bytes": 190,
+      "sha256": "c9bef85e8bbf4b2eab4941b3fb62bd33f88686748b478f2e264d256472d9643b"
+     },
+     "58b129f71f560623": {
+      "bytes": 94551,
+      "sha256": "fd29e6117a8c2bc83f8eafb73f261d35341702dcd95c9cc0b34f5be75afa8231"
+     },
+     "09a8200d8a549a3b": {
+      "bytes": 777,
+      "sha256": "bc00af31a4a31b74040d73370aa83b62da34c90b75eb77bfa7db039d90abd591"
+     },
+     "dcb0c0d97d09b930": {
+      "bytes": 124,
+      "sha256": "940d5f50db195fa6e5e6a4f122c095f77880de259d74b14a65779ed48bdd7c56"
+     },
+     "c7c1988aae201f80": {
+      "bytes": 437955512,
+      "sha256": "c7c1988aae201f80cf91a5dbbd5866409503b89dcaba877ca6dba7dd0a5167d7"
+     },
+     "952a9b81c0bfd998": {
+      "bytes": 349,
+      "sha256": "84e40c8e006c9b1d6c122e02cba9b02458120b5fb0c87b746c41e0207cf642cf"
+     },
+     "ea85692bff64b0d1": {
+      "bytes": 52,
+      "sha256": "84e39fda68ccbff05bfa723ae9c0e70e23e2ec373b76e0f8c6e71af72a693cbf"
+     },
+     "a8b3208c2884c4ef": {
+      "bytes": 125,
+      "sha256": "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3"
+     },
+     "688882a79f44442d": {
+      "bytes": 711396,
+      "sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+     },
+     "37fca74771bc76a8": {
+      "bytes": 366,
+      "sha256": "9261e7d79b44c8195c1cada2b453e55b00aeb81e907a6664974b4d7776172ab3"
+     },
+     "fb140275c155a9c7": {
+      "bytes": 231508,
+      "sha256": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3"
+     }
+    }
+   },
+   "semantic_surfaces": {
+    "id": "facebook/mask2former-swin-large-mapillary-vistas-semantic",
+    "revision": "4772b6bf101d91f2534c106dc524d906aeb3c68a",
+    "files_on_spike": {
+     "8ca727ca392af2fd": {
+      "bytes": 79477,
+      "sha256": "b40bec8d82de3b53ef967dce0496c37de520b69466f1a8d2f6c035700cbae9f3"
+     },
+     "72721afb6894c0b1": {
+      "bytes": 865964336,
+      "sha256": "72721afb6894c0b1239b9259c428996d9ca0aecbebc4efb4a2deaae0403e2ea7"
+     },
+     "f6e96122552341b4": {
+      "bytes": 536,
+      "sha256": "a76f8cc9f21f1e4152d8824338d9231d823c2426eedf06b77fa6790889206987"
+     }
+    }
+   },
+   "weight_files": "sam2.1_hiera_large.pt, signal_type.pt, light_state.pt, two_wheeler.pt as under weight_files (same sha256 on Spike: teacher/teacher_v1_model_files_spike.tsv)",
+   "not_used_by_the_default": "LocateAnything-3B, Mask2Former panoptic and yolo26x.pt / yolo11x.pt are used only by off_the_shelf.config"
+  },
+  "environment": {
+   "lock_file": "uv.lock, sha256 cdb1ec0cb948ac95a2adb211a070794123999e96ed5e5a74922d07685323aa08 (the same as i_00)",
+   "pipeline_venv_on_spike": "(Python 3.12.13, torch 2.12.1+cu130, transformers 4.57.1, ultralytics 8.4.144)",
+   "vllm": "0.32.0 (torch 2.13.0+cu130)",
+   "image": "NVIDIA B200, x86_64 container",
+   "records": "teacher/teacher_v1_environment_spike.txt"
+  },
+  "freeze_check": "the frozen code and defaults without a patch on 60 Vistas and 40 IDD development frames (run of 2026-12-31); passed: 2,125 of 2,127 boxes identical to the earlier run of the same configuration, F1 at 24 px equal on both sets (0.7911 and 0.7431), all model files with the same sha256"
+ },
+ "off_the_shelf": "huggingface_models, weight_files, code and environment above the field 'frozen' record the off-the-shelf teacher of the draft of 2026-12-05, unchanged except that this note was added"
+}

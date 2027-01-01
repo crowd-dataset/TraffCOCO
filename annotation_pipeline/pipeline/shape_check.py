@@ -128,7 +128,8 @@ def check_upright_shapes(
                 key: round(value, 3) for key, value in shape.items()
             }
 
-            if shape["height"] < MIN_HEIGHT_TO_WIDTH * shape["width"]:
+            if (shape["height"] < MIN_HEIGHT_TO_WIDTH * shape["width"]
+                    and not detection.get("detector_protected")):
                 counts["dropped"] += 1
                 changed = True
                 logger.info(
@@ -203,6 +204,7 @@ def remove_mask_duplicates(
             for j in order[position + 1:]:
                 if (
                     j in drop
+                    or detections[j].get("detector_protected")
                     or groups[j] != groups[i]
                     or areas[j] < MIN_DUPLICATE_MASK_PX
                     or masks[i].shape != masks[j].shape

@@ -1,0 +1,209 @@
+{
+ "teacher": {
+  "i_00": {
+   "frames": 100,
+   "released": 23.2,
+   "with_setting": 22.82
+  },
+  "v02": {
+   "frames": 95,
+   "released": 83.72631578947369,
+   "with_setting": 81.25263157894737
+  },
+  "pooled": {
+   "frames": 195,
+   "released": 52.687179487179485,
+   "with_setting": 51.287179487179486
+  }
+ },
+ "student": {
+  "alone": "human_1799",
+  "epochs": 69,
+  "hours": 5.716,
+  "train_images": 1799,
+  "train_seconds_per_image_epoch": 0.16577325567344178,
+  "predicted_frames": 13279,
+  "predict_seconds": 2025.0,
+  "label_seconds_per_frame": 0.1524964229234129
+ },
+ "fits": {
+  "vistas": {
+   "a": 0.6182753341948688,
+   "b": 0.017452923602265715,
+   "points": [
+    [
+     250,
+     0.7141
+    ],
+    [
+     500,
+     0.7258
+    ],
+    [
+     1000,
+     0.7427
+    ],
+    [
+     1799,
+     0.7467
+    ]
+   ],
+   "gain_per_doubling": 0.012097444787438605
+  },
+  "idd": {
+   "a": 0.4063967272136834,
+   "b": 0.03276404219648771,
+   "points": [
+    [
+     250,
+     0.5726
+    ],
+    [
+     500,
+     0.6253
+    ],
+    [
+     1000,
+     0.6488
+    ],
+    [
+     1799,
+     0.6353
+    ]
+   ],
+   "gain_per_doubling": 0.02271030347224253
+  }
+ },
+ "epochs": 80,
+ "rows": [
+  {
+   "frames": 20000,
+   "teacher_days_released": 12.19610636277303,
+   "teacher_days_setting": 11.872032288698955,
+   "student_label_days": 0.03530009789893817,
+   "student_train_days": 3.0698751050637365,
+   "teacher_share": 0.7945459689875192,
+   "f1_fit": {
+    "vistas": 0.7911201458452712,
+    "idd": 0.7308750112773679
+   }
+  },
+  {
+   "frames": 50000,
+   "teacher_days_released": 30.49026590693257,
+   "teacher_days_setting": 29.68008072174739,
+   "student_label_days": 0.08825024474734543,
+   "student_train_days": 7.6746877626593415,
+   "teacher_share": 0.7945459689875192,
+   "f1_fit": {
+    "vistas": 0.807112097986135,
+    "idd": 0.7608963994807434
+   }
+  },
+  {
+   "frames": 100000,
+   "teacher_days_released": 60.98053181386514,
+   "teacher_days_setting": 59.36016144349478,
+   "student_label_days": 0.17650048949469085,
+   "student_train_days": 15.349375525318683,
+   "teacher_share": 0.7945459689875192,
+   "f1_fit": {
+    "vistas": 0.8192095427735737,
+    "idd": 0.7836067029529858
+   }
+  },
+  {
+   "frames": 200000,
+   "teacher_days_released": 121.96106362773028,
+   "teacher_days_setting": 118.72032288698956,
+   "student_label_days": 0.3530009789893817,
+   "student_train_days": 30.698751050637366,
+   "teacher_share": 0.7945459689875192,
+   "f1_fit": {
+    "vistas": 0.8313069875610123,
+    "idd": 0.8063170064252284
+   }
+  },
+  {
+   "frames": 500000,
+   "teacher_days_released": 304.90265906932575,
+   "teacher_days_setting": 296.8008072174739,
+   "student_label_days": 0.8825024474734543,
+   "student_train_days": 76.74687762659342,
+   "teacher_share": 0.7945459689875192,
+   "f1_fit": {
+    "vistas": 0.847298939701876,
+    "idd": 0.8363383946286038
+   }
+  },
+  {
+   "frames": 1000000,
+   "teacher_days_released": 609.8053181386515,
+   "teacher_days_setting": 593.6016144349478,
+   "student_label_days": 1.7650048949469086,
+   "student_train_days": 153.49375525318683,
+   "teacher_share": 0.7945459689875192,
+   "f1_fit": {
+    "vistas": 0.8593963844893147,
+    "idd": 0.8590486981008463
+   }
+  },
+  {
+   "frames": 2000000,
+   "teacher_days_released": 1219.610636277303,
+   "teacher_days_setting": 1187.2032288698956,
+   "student_label_days": 3.530009789893817,
+   "student_train_days": 306.98751050637367,
+   "teacher_share": 0.7945459689875192,
+   "f1_fit": {
+    "vistas": 0.8714938292767532,
+    "idd": 0.8817590015730888
+   }
+  }
+ ],
+ "sources": {
+  "teacher timing": "~/traffcoco-a1-timing-2026-12-06",
+  "student timing": "~/traffcoco-e0-curve-2026-12-05",
+  "learning curve": "learning_curve_pilot.json"
+ },
+ "boxes_per_frame": {
+  "idd": 8.75,
+  "vistas": 15.9485
+ },
+ "human": [
+  {
+   "source": "Cordts et al., The Cityscapes Dataset for Semantic Urban Scene Understanding (CVPR 2016; arXiv:1604.01685)",
+   "where": "Section 2.2, Classes and annotations, page 2",
+   "what": "fine pixel-level annotation and quality control",
+   "seconds": 5400.0,
+   "per": "image",
+   "note": "more than 1.5 h on average for a single image",
+   "seconds_per_frame": {
+    "any": 5400.0
+   }
+  },
+  {
+   "source": "Cordts et al. (as above)",
+   "where": "Section 2.2, page 3",
+   "what": "coarse polygon annotation",
+   "seconds": 420,
+   "per": "image",
+   "note": "aimed at less than 7 min of annotation time per image",
+   "seconds_per_frame": {
+    "any": 420
+   }
+  },
+  {
+   "source": "Papadopoulos et al., Extreme clicking for efficient object annotation (ICCV 2017; arXiv:1708.02750)",
+   "where": "Abstract, page 1",
+   "what": "one box by extreme clicking",
+   "seconds": 7,
+   "per": "box",
+   "note": "7 s per box",
+   "seconds_per_frame": {
+    "idd": 61.25,
+    "vistas": 111.6395
+   }
+  }
+ ]
+}

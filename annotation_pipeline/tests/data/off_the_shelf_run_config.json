@@ -1,0 +1,87 @@
+{
+ "_about": "Configuration of the off-the-shelf configuration's full rerun with YOLO26x (IDD run i_00, the same as the Vistas runs), as the run folder held it. Machine paths are left out.",
+ "_source_sha256": "cd6c6cb29e0d229c784a46c8309308d87a483d85aa6891fbdd53ac19d0bee1b9",
+ "scene_understanding_backend": "vllm",
+ "scene_understanding_prompt": "scene_compact.txt",
+ "locate_anything_batch_size": 7,
+ "gemma_batch_size": 100,
+ "grounding_backend": "locate_anything",
+ "segmentation_backend": "sam2",
+ "download_random_frames": false,
+ "run_scene_understanding": true,
+ "run_ontology_reasoning": true,
+ "run_prompt_builder": true,
+ "run_grounding": true,
+ "run_segmentation": true,
+ "run_annotation": true,
+ "run_semantic_verification": false,
+ "run_yolo_training": false,
+ "run_yolo_inference": false,
+ "save_intermediate_cache": true,
+ "save_pipeline_cache": true,
+ "save_raw_outputs": true,
+ "save_visualizations": true,
+ "num_images": 100,
+ "interval_seconds": 20,
+ "confidence_threshold": 0.3,
+ "max_objects_per_image": 50,
+ "benchmark": true,
+ "logger_level": "info",
+ "frames": "data",
+ "videos": "videos",
+ "mapping": "mapping.csv",
+ "base_url": "https://files.mobility-squad.com/",
+ "delete_downloaded_videos": true,
+ "local_output_root": "random_frames",
+ "DAY_NIGHTS": [
+  "Day",
+  "Night"
+ ],
+ "VEHICLES": [
+  "Car",
+  "Bus",
+  "Truck"
+ ],
+ "VIDEO_IDS": [],
+ "LOCATION_TREE": {},
+ "scene_understanding": {
+  "gemma_model_id": "google/gemma-3-12b-it",
+  "smolvlm_model_id": "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
+  "qwen_model_id": "Qwen/Qwen3-VL-8B-Instruct",
+  "gemma4_model_id": "",
+  "vllm_url": "http://127.0.0.1:8011/v1"
+ },
+ "ontology_reasoning": {
+  "embedding": {
+   "model_id": "BAAI/bge-base-en-v1.5",
+   "device": "cuda"
+  },
+  "save_index": true,
+  "rebuild_index": false,
+  "top_k": 10
+ },
+ "grounding": {
+  "locate_anything_model_id": "nvidia/LocateAnything-3B"
+ },
+ "segmentation": {
+  "sam2_model_id": "sam2.1_hiera_large"
+ },
+ "run_surface_segmentation": true,
+ "run_conflict_check": true,
+ "surface_segmentation": {
+  "model_id": "facebook/mask2former-swin-large-mapillary-vistas-semantic",
+  "max_side": 1280,
+  "classes": [],
+  "marking_classes": []
+ },
+ "detector_proposals": {
+  "enabled": true,
+  "mode": "replace",
+  "yolo_image_size": 1920,
+  "yolo_classes": {},
+  "panoptic_model_id": "facebook/mask2former-swin-large-mapillary-vistas-panoptic",
+  "panoptic_max_side": 1920,
+  "panoptic_classes": {}
+ },
+ "run_signal_type": true
+}

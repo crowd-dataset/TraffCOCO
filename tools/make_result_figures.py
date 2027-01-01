@@ -15,12 +15,21 @@ hovering a mark shows its exact numbers:
   idd_compare, vistas_compare
                      zoomable versions of the qualitative comparison images
 
-The numbers in results.json come from the scripts named in its "_about"
-field and in evaluation/README.md.
+and, from the generated table of boxes against human labels in docs/results.md
+(evaluation/score_table.py), the figures of both configurations of the pipeline:
+
+  boxes_f1           F1 for objects of at least 24 px of every method in that table, Vistas and IDD
+  boxes_operating_points
+                     precision against recall of every method in that table; the trained
+                     detector alone with all its boxes and at its two raised score thresholds
+
+With --table-only only these two are made. The numbers in results.json come from
+the scripts named in its "_about" field and in evaluation/README.md.
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
 import json
 from pathlib import Path
@@ -185,7 +194,118 @@ def image_viewer(name: str, title: str) -> None:
     print(f"figures/{name}.html")
 
 
+TABLE = "boxes against human labels, two configurations"
+
+
+def table_rows(path: Path = ROOT / "docs" / "results.md") -> list[dict]:
+    """The rows with numbers of the generated table between its markers: method, trained on, and per set the F1 at
+    all sizes and (P, R, F1) for objects of at least 24 px."""
+    text = path.read_text(encoding="utf-8")
+    start, end = f"<!-- {TABLE}: start -->", f"<!-- {TABLE}: end -->"
+    if start not in text:
+        raise SystemExit(f"{path}: no generated table '{TABLE}' (write it with evaluation/score_table.py --docs)")
+    block = text[text.index(start):text.index(end)]
+    rows = []
+    for line in block.splitlines():
+        cells = [c.strip().replace("**", "") for c in line.strip().strip("|").split("|")]
+        if len(cells) != 6 or cells[0] in ("Method", "---"):
+            continue
+        try:
+            row = {"method": cells[0], "trained": cells[1]}
+            for key, a, b in (("vistas", 2, 3), ("idd", 4, 5)):
+                row[key] = {"all": float(cells[a]), "24": tuple(float(x) for x in cells[b].split("/"))}
+        except ValueError:
+            print(f"  {cells[0]}: no numbers, not drawn")
+            continue
+        rows.append(row)
+    return rows
+
+
+def kind(row: dict) -> str:
+    if row["method"].startswith("TraffCOCO"):
+        return "ours"
+    if row["method"].startswith("Trained detector alone"):
+        return "detector"
+    return "baseline"
+
+
+KIND_COLOUR = {"ours": OURS, "detector": MERGED, "baseline": OTHER}
+
+
+def boxes_f1(rows: list[dict]) -> None:
+    rows = rows[::-1]
+    names = [r["method"] for r in rows]
+    fig = make_subplots(rows=1, cols=2, shared_yaxes=True, horizontal_spacing=0.04,
+                        subplot_titles=("Mapillary Vistas (held-out images)", "IDD, India (no part trained on it)"))
+    for col, key in ((1, "vistas"), (2, "idd")):
+        vals = [r[key]["24"][2] for r in rows]
+        fig.add_bar(
+            y=names, x=vals, orientation="h", marker=dict(color=[KIND_COLOUR[kind(r)] for r in rows],
+                                                          line=dict(width=0)),
+            text=[f"{v:.3f}" for v in vals], textposition="outside", textfont=dict(color=INK, size=12),
+            customdata=[[r[key]["24"][0], r[key]["24"][1], r["trained"]] for r in rows],
+            hovertemplate="%{y}<br>trained on: %{customdata[2]}<br>precision %{customdata[0]:.1f}%<br>"
+                          "recall %{customdata[1]:.1f}%<br>F1 %{x:.3f}<extra></extra>",
+            showlegend=False, row=1, col=col,
+        )
+        fig.update_xaxes(range=[0, 0.95], title_text="F1, objects of at least 24 px", row=1, col=col)
+        for r, v in zip(rows, vals):
+            print(f"boxes_f1, {key}: {r['method']}: F1 {v:.3f}")
+    style(fig, "Box F1 against human labels (coarse groups, IoU 0.5); baselines at their best threshold",
+          60 + 30 * len(rows), 1150)
+    fig.update_layout(bargap=0.3)
+    save(fig, "boxes_f1")
+
+
+def boxes_operating_points(rows: list[dict]) -> None:
+    fig = make_subplots(rows=1, cols=2, horizontal_spacing=0.1,
+                        subplot_titles=("Mapillary Vistas (held-out images)", "IDD, India (no part trained on it)"))
+    for col, key in ((1, "vistas"), (2, "idd")):
+        for f1 in (0.5, 0.6, 0.7, 0.8):
+            r = [x / 2 for x in range(int(100 * f1 / (2 - f1)) * 2 + 2, 200)]
+            fig.add_scatter(x=r, y=[f1 * x / (2 * x / 100 - f1) for x in r], mode="lines", hoverinfo="skip",
+                            line=dict(color=GRID, width=1), showlegend=False, row=1, col=col)
+            fig.add_annotation(x=91, y=f1 * 91 / (1.82 - f1), text=f"F1 {f1}", showarrow=False, xanchor="left",
+                               xshift=-28, font=dict(size=10, color=MUTED), row=1, col=col)
+        det = [r for r in rows if kind(r) == "detector"]
+        fig.add_scatter(x=[r[key]["24"][1] for r in det], y=[r[key]["24"][0] for r in det], mode="lines",
+                        line=dict(color=MERGED, width=1.5, dash="dot"), hoverinfo="skip", showlegend=False,
+                        row=1, col=col)
+        for r in rows:
+            p, rec, f1 = r[key]["24"]
+            k = kind(r)
+            symbol = {"ours": "star" if "high precision" in r["method"] else "diamond", "detector": "square",
+                      "baseline": "circle"}[k]
+            fig.add_scatter(
+                x=[rec], y=[p], mode="markers", name=r["method"], legendgroup=r["method"],
+                showlegend=col == 1 and k != "baseline",
+                marker=dict(size={"ours": 15, "detector": 11, "baseline": 8}[k], symbol=symbol,
+                            color=(MERGED if k == "detector" else OURS if "trained detector" in r["method"]
+                                   else "#f2a27f" if k == "ours" else OTHER),
+                            line=dict(color=SURFACE, width=1.5)),
+                hovertemplate=f"{r['method']}<br>trained on: {r['trained']}<br>recall %{{x:.1f}}%<br>"
+                              f"precision %{{y:.1f}}%<br>F1 {f1:.3f}<extra></extra>",
+                row=1, col=col,
+            )
+            print(f"boxes_operating_points, {key}: {r['method']}: P {p:.1f} R {rec:.1f} F1 {f1:.3f}")
+        fig.update_xaxes(range=[30, 92], title_text="Recall (%)", row=1, col=col)
+        fig.update_yaxes(range=[15, 95], title_text="Precision (%)", row=1, col=col)
+    style(fig, "Precision and recall, objects of at least 24 px (grey: baselines; hover for names)", 640, 1300)
+    fig.update_layout(legend=dict(orientation="h", y=-0.15, x=0))
+    save(fig, "boxes_operating_points")
+
+
 def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--table-only", action="store_true",
+                    help="make only the figures of the generated table in docs/results.md")
+    a = ap.parse_args()
+    rows = table_rows()
+    print(f"read the generated table '{TABLE}' of docs/results.md ({len(rows)} rows with numbers)")
+    boxes_f1(rows)
+    boxes_operating_points(rows)
+    if a.table_only:
+        return
     d = json.loads((FIG / "results.json").read_text())
     baselines_f1(d)
     precision_recall(d)

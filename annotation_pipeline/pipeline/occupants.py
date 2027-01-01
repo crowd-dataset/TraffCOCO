@@ -20,6 +20,7 @@ wrong drops are pedestrians half hidden behind a car.
 """
 
 from __future__ import annotations
+from annotation_pipeline.pipeline.vlm_usage import infer_as
 
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -79,7 +80,7 @@ def occupant_candidates(detections: list[dict[str, Any]]) -> list[int]:
 def _ask_occupant(model: Any, crop: Path) -> list[str | None]:
     answers = []
     for options in (OPTIONS, OPTIONS[::-1]):
-        result = model.infer(image_paths=[crop], prompt=build_occupant_prompt(options))
+        result = infer_as(model, "occupants", image_paths=[crop], prompt=build_occupant_prompt(options))
         text = _response_text(result)
         answer = parse_answer(text, options)
         if answer is None:
